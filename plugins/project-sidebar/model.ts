@@ -1,0 +1,253 @@
+import type { PluginSidebarThread, PluginSidebarProject } from "@get-bb/plugin-sdk/app";
+
+type Thread = Pick<PluginSidebarThread, "id" | "projectId" | "parentThreadId" | "createdAt" | "isArchived" | "isHidden" | "hasPendingInteraction" | "status" | "queuedWork">;
+type Project = Pick<PluginSidebarProject, "id" | "name">;
+
+export function threadAge(lastMessageAt: number, now: number) {
+  const minutes = Math.floor((now - lastMessageAt) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d`;
+  if (days < 365) return `${Math.floor(days / 7)}w`;
+  return `${Math.floor(days / 365)}y`;
+}
+
+export function blocked(thread: Pick<Thread, "hasPendingInteraction" | "status" | "queuedWork">) {
+  return thread.hasPendingInteraction || thread.status === "error" || thread.queuedWork === "failed";
+}
+
+export function agentWorking(status: Thread["status"], backgroundAgents: number) {
+  return status === "starting" || status === "active" || backgroundAgents > 0;
+}
+
+export type FamilyThread = { id: string; parentThreadId: string | null };
+
+export function indexParents(threads: readonly FamilyThread[]) {
+  return new Map(threads.map(t => [t.id, t.parentThreadId]));
+}
+export function family(thread: FamilyThread, parents?: Map<string, string | null>) {
+  const ids = new Set([thread.id]);
+  for (let id = thread.parentThreadId; id && parents?.has(id) && !ids.has(id); id = parents.get(id) ?? null) {
+    ids.add(id);
+  }
+  return ids;
+}
+export function workingFamilies<T extends FamilyThread>(rows: readonly T[], workingIn: (thread: T) => boolean) {
+  const working = new Set<string>();
+  const parents = indexParents(rows);
+  for (const t of rows) {
+    if (workingIn(t)) {
+      for (const id of family(t, parents)) working.add(id);
+    }
+  }
+  return working;
+}
+
+export type WorkFolder = { id: string; projectId: string; name: string };
+export type Placement = { folder: string | null; project: string; parent: string | null; position: number; workFolderId?: string };
+export type Placements = Record<string, Placement>;
+export type Drop = { kind: "project" | "workFolder"; id: string } | { kind: "before" | "after" | "inside"; id: string };
+
+export function threadIndex<T extends Thread>(projects: readonly Project[], threads: readonly T[], placements: Placements, workFolders: readonly WorkFolder[] = []) {
+  const live = threads.filter(t => !t.isArchived && !t.isHidden);
+  const byId = new Map(live.map(t => [t.id, t]));
+  const projectIds = new Set(projects.map(p => p.id));
+  const workFoldersById = new Map(workFolders.map(item => [item.id, item]));
+  const roots = new Map<string, T>();
+  function rootOf(t: T): T {
+    const path = new Set<string>();
+    let root = t;
+    while (root.parentThreadId && byId.has(root.parentThreadId) && !roots.has(root.id) && !path.has(root.id)) {
+      path.add(root.id);
+      root = byId.get(root.parentThreadId)!;
+    }
+    const top = roots.get(root.id) ?? root;
+    roots.set(root.id, top);
+    for (const id of path) roots.set(id, top);
+    return top;
+  }
+  function folder(t: T): string {
+    const root = rootOf(t);
+    const saved = placements[root.id]?.folder;
+    return saved && projectIds.has(saved) ? saved : root.projectId;
+  }
+  function position(t: T, parent: string | null) {
+    const saved = placements[t.id];
+    return saved?.project === folder(t) && saved.parent === parent ? saved.position : -t.createdAt;
+  }
+  function workFolder(t: T) {
+    const project = folder(t);
+    const id = placements[rootOf(t).id]?.workFolderId;
+    const saved = id ? workFoldersById.get(id) : undefined;
+    return saved?.projectId === project ? saved : undefined;
+  }
+  return { live, byId, folder, position, workFolder };
+}
+
+export function wouldCycle(id: string, parent: string | null, byId: ReadonlyMap<string, {parentThreadId: string | null}>) {
+  const seen = new Set([id]);
+  while (parent) {
+    if (seen.has(parent)) return true;
+    seen.add(parent);
+    parent = byId.get(parent)?.parentThreadId ?? null;
+  }
+  return false;
+}
+
+export function snoozedSubtrees(threads: readonly Thread[], snoozes: Record<string, number>, now: number) {
+  const hidden = new Set<string>();
+  if (!Object.keys(snoozes).length) return hidden;
+  const children = new Map<string, string[]>();
+  const pending: string[] = [];
+  for (const t of threads) {
+    if (snoozes[t.id] > now && !blocked(t)) pending.push(t.id);
+    if (!t.parentThreadId) continue;
+    const siblings = children.get(t.parentThreadId) ?? [];
+    siblings.push(t.id);
+    children.set(t.parentThreadId, siblings);
+  }
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (hidden.has(id)) continue;
+    hidden.add(id);
+    for (const child of children.get(id) ?? []) pending.push(child);
+  }
+  return hidden;
+}
+
+export function groupProjects<T extends Thread>(projects: readonly Project[], threads: readonly T[],
+  pins: string[], snoozes: Record<string, number>, now: number, placements: Placements = {}, workFolders: readonly WorkFolder[] = []) {
+  const index = threadIndex(projects, threads, placements, workFolders);
+  const foldersByProject = new Map<string, WorkFolder[]>();
+  for (const folder of workFolders) {
+    const items = foldersByProject.get(folder.projectId) ?? [];
+    items.push(folder);
+    foldersByProject.set(folder.projectId, items);
+  }
+  const snoozed = snoozedSubtrees(index.live, snoozes, now);
+  const visible = new Map<string, T[]>();
+  const asleep: T[] = [];
+  for (const thread of index.live) {
+    if (snoozed.has(thread.id)) {
+      if (!thread.parentThreadId || !snoozed.has(thread.parentThreadId)) asleep.push(thread);
+      continue;
+    }
+    const project = index.folder(thread);
+    const rows = visible.get(project) ?? [];
+    rows.push(thread);
+    visible.set(project, rows);
+  }
+  const rank = new Map(pins.map((id, index) => [id, index]));
+  const groups = projects.filter(p => visible.has(p.id) || rank.has(p.id) || foldersByProject.has(p.id)).map(project => {
+    const rows = (visible.get(project.id) ?? []).sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+    const children = new Map<string, T[]>();
+    const ids = new Set(rows.map(t => t.id));
+    const roots = [];
+    for (const t of rows) {
+      if (t.parentThreadId && ids.has(t.parentThreadId)) {
+        const siblings = children.get(t.parentThreadId) ?? [];
+        siblings.push(t);
+        children.set(t.parentThreadId, siblings);
+      } else roots.push(t);
+    }
+    function sortSiblings(items: T[], parent: string | null) {
+      items.sort((a, b) => index.position(a, parent) - index.position(b, parent) || a.id.localeCompare(b.id));
+    }
+    sortSiblings(roots, null);
+    for (const [parent, items] of children) sortSiblings(items, parent);
+    const folderGroups = (foldersByProject.get(project.id) ?? []).map(folder => ({ ...folder, roots: [] as T[] }));
+    const byFolder = new Map(folderGroups.map(folder => [folder.id, folder]));
+    const unfiled = roots.filter(root => {
+      const group = byFolder.get(index.workFolder(root)?.id ?? "");
+      if (!group) return true;
+      group.roots.push(root);
+      return false;
+    });
+    return { ...project, rows, roots: unfiled, folderGroups, children, waiting: rows.filter(blocked), pinned: rank.has(project.id) };
+  }).sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity)
+    || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  asleep.sort((a, b) => snoozes[a.id] - snoozes[b.id] || a.id.localeCompare(b.id));
+  return { groups, asleep, folder: index.folder, workFolder: index.workFolder };
+}
+
+type Workspace = Pick<NonNullable<PluginSidebarThread["environment"]>, "id" | "name" | "branchName" | "path" | "isWorktree">;
+type WorkspaceRow<T> = { kind: "thread"; thread: T } | { kind: "workspace"; id: string; label: string; members: T[] };
+
+export function workspaceRows<T extends { environment: Workspace | null }>(
+  siblings: readonly T[], gitCheckouts: ReadonlySet<string>, parentEnvironmentId?: string | null, projectName?: string,
+): WorkspaceRow<T>[] {
+  const buckets = new Map<string, T[]>();
+  for (const thread of siblings) {
+    const id = thread.environment?.id;
+    if (!id || id === parentEnvironmentId || !(thread.environment?.isWorktree || gitCheckouts.has(id))) continue;
+    const members = buckets.get(id) ?? [];
+    members.push(thread);
+    buckets.set(id, members);
+  }
+  const result: WorkspaceRow<T>[] = [];
+  for (const thread of siblings) {
+    const env = thread.environment;
+    const members = env?.id ? buckets.get(env.id) : undefined;
+    if (!env?.id || !members || members.length < 2) {
+      result.push({ kind: "thread", thread });
+    } else if (members[0] === thread) {
+      const folder = env.path?.split(/[\\/]+/).filter(Boolean).at(-1);
+      const project = projectName?.trim().toLowerCase();
+      const label = [env.name, env.branchName, folder].map(value => value?.trim())
+        .find(value => value && value.toLowerCase() !== project);
+      result.push({ kind: "workspace", id: env.id, members,
+        label: label ?? "Shared workspace" });
+    }
+  }
+  return result;
+}
+
+export function presets(now = new Date()) {
+  const evening = new Date(now);
+  evening.setHours(17, 0, 0, 0);
+  const tonight = evening > now;
+  if (!tonight) evening.setDate(evening.getDate() + 1);
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  const monday = new Date(tomorrow);
+  monday.setDate(monday.getDate() + (8 - monday.getDay()) % 7);
+  return [
+    { label: "In one hour", at: now.getTime() + 3_600_000 },
+    { label: tonight ? "This evening · 17:00" : "Tomorrow evening · 17:00", at: evening.getTime() },
+    { label: "Tomorrow morning", at: tomorrow.getTime() },
+    { label: "Next Monday", at: monday.getTime() },
+  ];
+}
+
+export function localDateTime(date: Date) {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function waitingUnder<T extends Thread>(roots: T[], children: Map<string, T[]>) {
+  const pending = [...roots].reverse();
+  const seen = new Set<string>();
+  const waiting: T[] = [];
+  while (pending.length) {
+    const row = pending.pop()!;
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    if (blocked(row)) waiting.push(row);
+    const nested = children.get(row.id);
+    if (nested) pending.push(...[...nested].reverse());
+  }
+  return waiting;
+}
+
+export const projectColors = ["Violet", "Blue", "Teal", "Green", "Rose", "Orange", "Indigo", "Slate"] as const;
+export const projectIcons = ["GitBranch", "Code", "Terminal", "Globe", "Cloud", "Folder", "Bot", "Bug", "Layers", "Star", "Home"] as const;
+export const letterPair = /^\p{L}{2}$/u;
+export type ProjectAppearance = {
+  letters?: string;
+  color: typeof projectColors[number] | null;
+  icon: typeof projectIcons[number] | null;
+};

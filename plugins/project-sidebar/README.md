@@ -1,0 +1,34 @@
+# Project Sidebar
+
+A BB thread list with stable project groups. Projects appear when they have visible threads. Choose **Rename project** from its header menu to edit the BB project name. Press Enter to save or Escape to cancel. Pin a project from the same menu to keep it visible when empty, then drag its name above or below another pinned project to reorder it. A pinned header stays in place even when all its threads are snoozed. Move up and Move down are also available in the header menu. The remaining projects sort by name. Threads start newest first. Drag a thread title to the top or bottom edge of another row to place it before or after that thread. Drop on the middle of the row to nest it. Drop on a project name to move the whole family to its top level. Empty projects appear as destinations while dragging. These gestures work across projects. Right-click a thread for Move up and Move down. The plus on each header opens a new thread in that project. BB’s New thread picker includes empty projects.
+
+Choose **Project appearance…** from the project header menu to preview a color and icon. **Auto** keeps the generated color and the initial button uses the first letter of the project name. Enter a pair such as **TT** or **Pi** in **Two letters** to replace the icon. Letter case is preserved. Choose **Reset to automatic** to restore both defaults, then **Save** to apply. These choices follow the project ID across renames and devices connected to this BB server.
+
+Choose **New thread group…** from the project menu to organize related threads across workspaces. The grid icon marks a group you created. Drag a top-level thread onto the group or choose **Move to group** from its context menu. Child threads follow and every thread keeps its workspace. Use **+** to start a thread in the group. Click the heading to collapse it. Drop a thread on the project header or choose **Remove from group** to return it to the project list. Removing a group keeps its threads.
+
+You can also drag a shared workspace heading onto a group in the same project, or choose a destination from the workspace heading’s menu. This moves the heading and the threads it currently shows. Drop it back on the project header or choose **Remove from group** to move the workspace back.
+
+The server stores thread groups using the original folder IDs and RPC names. Use `bb plugin rpc call project-sidebar layout` to see group IDs. The same CLI accepts `--input-file <path>` with these JSON arguments:
+
+- `createFolder` takes `{ "projectId": "proj_…", "name": "Release" }`.
+- `renameFolder` takes `{ "id": "<group ID>", "name": "Launch" }`.
+- `removeFolder` takes `{ "id": "<group ID>" }`.
+- `createFolderThread` takes a `folderId` and a BB composer `request` for the group’s project.
+- `moveThread` takes `{ "id": "<thread ID>", "drop": { "kind": "workFolder", "id": "<group ID>" } }`.
+- `moveWorkspace` takes `{ "projectId": "proj_…", "environmentId": "<workspace ID>", "sourceFolderId": null, "destinationFolderId": "<group ID>" }`. Use `null` for the project’s main list.
+
+Two or more visible sibling threads in the same BB environment share a collapsible workspace heading, including across agent providers. Shared jj workspaces, Git worktrees and Git checkouts get a heading. Threads in ordinary directories appear directly under their project. A branch icon distinguishes these headings from thread groups. The heading uses the first workspace name, branch, or directory name that differs from the project. Otherwise it reads **Shared workspace**. Hover to see the full path. A lone thread stays directly in the list. Workspace headings follow the existing project and parent hierarchy.
+
+Use the clock on a thread or its Snooze context menu to pick one hour, this evening at 17:00, tomorrow morning at 09:00, or next Monday at 09:00. At or after 17:00, the evening option switches to tomorrow evening. Select **Choose date and time…** for a custom wake time. All times are local. Snoozing a parent hides all its descendants, including threads nested across projects. The parent appears once in **Snoozed**. When its timer expires, you undo the snooze, or you choose **Wake now**, the family returns in place. A child with its own later timer stays snoozed. Sending a message wakes the thread and its snoozed ancestors, even if BB queues your message. Agent replies, new work, questions, and failures also wake the thread and its snoozed ancestors. A thread stays visible while an agent is working in it or any of its descendants.
+
+Use **Find thread** to search visible threads by title or project, including threads inside collapsed groups. Enter opens the first match. Hover or focus a project to see its thread count, including nested threads. A teal spinner means an agent is working. Bold titles mark unread replies.
+
+The amber count in **Threads** lists pending interactions, thread errors and failed sends. It clears automatically as those conditions resolve. Project badges and badges on collapsed thread groups, workspaces and parent threads reveal the first blocked thread in that group. Hover anywhere in a project to see the ages of all its visible threads. Keyboard focus shows the focused thread’s age. **Alt+Shift+J** cycles through blocked threads while the sidebar is mounted. Hover a row to reveal Snooze and Archive side by side, or Tab to either action. On touchscreens, long-press a thread for the same actions. Hold Cmd to see BB’s numbered thread shortcuts. Archive uses BB’s native thread action. Thread rows support BB’s context menu and Cmd/Ctrl-click to open a split.
+
+Open **Recently archived** at the bottom of the sidebar to find threads by archive time across projects. Use **Unarchive** beside a thread to restore it. The list shows the latest 10 threads by default. Choose 5, 10, or 25 in the Project Sidebar plugin settings.
+
+BB stores real parent links, including links across projects. Sidebar filing and ordering are saved with the plugin. A thread keeps its original BB project, checkout, and URL when filed elsewhere. Snoozes and project pins also persist on the BB server. Collapsed groups are remembered per browser.
+
+## Development
+
+Requires BB 0.48.1 and Node 24. Run `npm ci`, `npm test`, `npm run typecheck`, and `npm run build`. Install locally with `bb plugin install .`, then select **Project Sidebar** under **Settings → Appearance → Sidebar**.

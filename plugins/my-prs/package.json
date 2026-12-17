@@ -1,0 +1,40 @@
+{
+  "name": "bb-plugin-my-prs",
+  "version": "0.1.0",
+  "type": "module",
+  "keywords": [
+    "bb-plugin"
+  ],
+  "engines": {
+    "bb": ">=0.52",
+    "bbPluginSdk": ">=0.6.255"
+  },
+  "bb": {
+    "name": "My PRs",
+    "description": "Track the status, checks, and reviewers of your open pull requests.",
+    "branding": {
+      "icon": "./assets/my-prs.svg",
+      "experimental_icons": {
+        "pull-request": "./assets/my-prs.svg"
+      }
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "bbMarketplace": {},
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  },
+  "scripts": {
+    "test": "node --test *.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "bb plugin build ."
+  }
+}

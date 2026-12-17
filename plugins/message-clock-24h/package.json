@@ -1,0 +1,22 @@
+{
+  "name": "bb-plugin-message-clock-24h",
+  "version": "0.1.0",
+  "type": "module",
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.157",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "bb": ">=0.50",
+    "bbPluginSdk": ">=0.6.157"
+  },
+  "bb": {
+    "name": "24-hour Message Clock",
+    "description": "Shows BB message timestamps in 24-hour time.",
+    "branding": {
+      "icon": "Clock"
+    },
+    "server": "./server.ts",
+    "app": "./app.ts"
+  }
+}

@@ -1,0 +1,19 @@
+.tl-launcher { display: grid; gap: 5px; min-width: 0; color: var(--muted-foreground); font-size: 12px; }
+.tl-row, .tl-suggestions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.tl-row select { max-width: min(100%, 15rem); width: auto; field-sizing: content; min-height: 28px; padding: 2px 4px; color: var(--foreground); background: var(--background); border: 1px solid var(--border); border-radius: 6px; font: inherit; cursor: pointer; }
+.tl-suggestions button { padding: 3px 6px; border-radius: 4px; color: var(--foreground); cursor: pointer; }
+.tl-suggestions button:hover { background: var(--accent); }
+.tl-launcher :is(button, select):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.tl-launcher :disabled { opacity: .6; cursor: default; }
+@media (pointer: coarse) { .tl-launcher :is(button, select) { min-height: 40px; } }
+
+.tl-strip { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; min-height: 32px; }
+.tl-auto { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.tl-status { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.tl-settings, .tl-secondary { min-height: 28px; cursor: pointer; border-radius: 5px; padding: 3px 6px; }
+.tl-settings { flex-shrink: 0; }
+.tl-settings[aria-expanded=true], .tl-settings:hover, .tl-secondary:hover { background: var(--accent); color: var(--foreground); }
+.tl-manual { display: grid; gap: 6px; padding-block: 4px 8px; }
+.tl-spinner { width: 10px; height: 10px; border: 1.5px solid var(--border); border-top-color: currentColor; border-radius: 50%; animation: tl-spin .8s linear infinite; }
+@keyframes tl-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .tl-spinner { animation: none; } }

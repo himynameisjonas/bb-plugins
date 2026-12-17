@@ -1,0 +1,31 @@
+{
+  "$schema": "https://getbb.app/schemas/plugins.schema.json",
+  "schemaVersion": 1,
+  "name": "bb-plugins",
+  "plugins": [
+    {
+      "name": "message-clock-24h",
+      "source": "./plugins/message-clock-24h"
+    },
+    {
+      "name": "my-prs",
+      "source": "./plugins/my-prs"
+    },
+    {
+      "name": "project-sidebar",
+      "source": "./plugins/project-sidebar"
+    },
+    {
+      "name": "review-requests",
+      "source": "./plugins/review-requests"
+    },
+    {
+      "name": "second-opinion",
+      "source": "./plugins/second-opinion"
+    },
+    {
+      "name": "thread-launcher",
+      "source": "./plugins/thread-launcher"
+    }
+  ]
+}
