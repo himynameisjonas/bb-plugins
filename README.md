@@ -21,6 +21,12 @@ bb plugin install git:https://github.com/himynameisjonas/bb-plugins.git@main --p
 
 Replace `my-prs` with the folder name of another plugin to install it. For local development, use Node 26 and the BB CLI. Inside the plugin folder run `npm ci`, then `bb plugin build .` and `bb plugin install .`. After editing, rebuild and reload the installed plugin.
 
+## Preview
+
+[Reviews requested](plugins/review-requests) keeps the queue beside the review brief. The screenshots in this collection use sample data.
+
+[![Review queue beside a pull request’s changes and review notes](plugins/review-requests/screenshots/review-brief.png)](plugins/review-requests)
+
 ## Settings and access
 
 The GitHub panels use the account signed in through the BB server’s GitHub CLI. Reviews requested can submit reviews after confirmation. Configure merge queue branches and review groups in the respective BB plugin settings. The rules are shared by users of that BB server.

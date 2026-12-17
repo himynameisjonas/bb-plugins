@@ -2,6 +2,8 @@
 
 My PRs is a BB sidebar plugin for open pull requests authored by the GitHub account signed in through the BB server's `gh` CLI.
 
+![My PRs queue showing approvals, checks and reviewers for six sample pull requests](screenshots/queue.png)
+
 The default queue includes drafts. Use Hide drafts to exclude them from the queue and failing checks, or Drafts to see only drafts. Status cards filter the list. Drafts, snoozed PRs, and PRs with failing checks have their own filters. Search matches titles, repositories, PR numbers, and reviewer logins. The list defaults to recently updated PRs, and Priority brings blockers to the top. Expand a title for change size and links. Rows link to BB threads working on the PR branch or mentioning the exact PR. Hover or focus a row to snooze it for one day, one week, or until it updates. Snooze buttons are always visible on touchscreens.
 
 The list uses GitHub's review decision, latest individual reviews, check rollup, branch protection, and merge state. Approval targets appear when the branch protection rule exposes a count. Only individual review requests appear in the reviewer column. A PR can appear in both Short of reviewers and Changes requested. Readiness also accounts for earlier entries in a GitHub stack.

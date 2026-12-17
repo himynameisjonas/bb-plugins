@@ -2,6 +2,8 @@
 
 Open New thread, or choose the + beside a project in Project Sidebar. Choose setup opens the project and preset menus. A GitHub link offers the BB projects with that Git remote, including renamed projects and multiple checkouts. Global drafts without a recognized link offer your three most recently active projects. Choose a suggestion to apply it to the draft.
 
+<img src="screenshots/choose-setup.png" width="460" alt="Choose setup expanded with the Build preset, model, effort and three recent projects">
+
 Type `opus` on its own line and press Return to select the available Opus model. At the end of a prompt, use a space and `:opus` to make the shortcut explicit. Family names like `fable`, `sol` and `terra` and exact model IDs come from the selected environment’s available providers. A shortcut shared by multiple providers requires the model picker. The launcher keeps the current effort when supported. Only a successful switch removes the shortcut, leaving the surrounding text and caret in place.
 
 Use the preset menu to apply Quick (Sol, low), Build (Sol, medium), or Investigate (Astra, high). Use BB’s model picker for individual changes. The same menu can save the current provider, model, and effort under any of the three names. Saved presets are shared across this BB installation. BB resolves availability for the selected machine.

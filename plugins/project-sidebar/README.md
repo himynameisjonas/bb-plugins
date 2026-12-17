@@ -1,6 +1,12 @@
 # Project Sidebar
 
-A BB thread list with stable project groups. Projects appear when they have visible threads. Choose **Rename project** from its header menu to edit the BB project name. Press Enter to save or Escape to cancel. Pin a project from the same menu to keep it visible when empty, then drag its name above or below another pinned project to reorder it. A pinned header stays in place even when all its threads are snoozed. Move up and Move down are also available in the header menu. The remaining projects sort by name. Threads start newest first. Drag a thread title to the top or bottom edge of another row to place it before or after that thread. Drop on the middle of the row to nest it. Drop on a project name to move the whole family to its top level. Empty projects appear as destinations while dragging. These gestures work across projects. Right-click a thread for Move up and Move down. The plus on each header opens a new thread in that project. BB’s New thread picker includes empty projects.
+Project Sidebar groups visible threads by project. Pin a project to keep it in the list when it has no visible threads.
+
+<img src="screenshots/threads.png" width="344" alt="Project Sidebar with nested threads, a shared workspace, an attention badge and snooze controls">
+
+## Organize projects and threads
+
+Choose **Rename project** from its header menu to edit the BB project name. Press Enter to save or Escape to cancel. Use **Pin project** in the same menu, then drag the project name above or below another pinned project to reorder it. Move up and Move down are also available in the header menu. The remaining projects sort by name. Threads start newest first. Drag a thread title to the top or bottom edge of another row to place it before or after that thread. Drop on the middle of the row to nest it. Drop on a project name to move the whole family to its top level. Empty projects appear as destinations while dragging. These gestures work across projects. Right-click a thread for Move up and Move down. The plus on each header opens a new thread in that project. BB’s New thread picker includes empty projects.
 
 Choose **Project appearance…** from the project header menu to preview a color and icon. **Auto** keeps the generated color and the initial button uses the first letter of the project name. Enter a pair such as **TT** or **Pi** in **Two letters** to replace the icon. Letter case is preserved. Choose **Reset to automatic** to restore both defaults, then **Save** to apply. These choices follow the project ID across renames and devices connected to this BB server.
 
