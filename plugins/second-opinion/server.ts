@@ -120,7 +120,7 @@ async function startReview(sdk: BbPluginApi["sdk"], sourceId: string) {
     input: [
       {
         type: "text",
-        text: `${prefix}${mention}.\n\nRead the source conversation with \`bb thread log ${source.id} --all\` to understand the user's intent and the latest outcome. Review the PR, plan, local changes, or idea the thread worked on. Inspect linked artifacts or the workspace where relevant. Report the most important findings and tradeoffs with evidence, and say what you could verify. Leave files, the PR, and the source thread untouched.`,
+        text: `${prefix}${mention}.\n\nRead the source conversation with \`bb thread log ${source.id} --all\` to understand the user's intent and the latest outcome. Review the PR, plan, local changes, or idea the thread worked on. Inspect linked artifacts or the workspace where relevant. Report the most important findings and tradeoffs with evidence, and say what you could verify. Leave files and the PR untouched. When you finish, send your findings to the source thread with \`bb thread tell ${source.id} --message-file -\`. If the source thread is archived, say so in your final answer instead.`,
         mentions: [
           {
             start: prefix.length,
