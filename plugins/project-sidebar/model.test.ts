@@ -3,7 +3,7 @@ import test from "node:test";
 import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import plugin, { contract } from "./server.ts";
 import type { z } from "zod";
-import { waitingUnder, groupProjects, localDateTime, presets, workspaceRows } from "./model.ts";
+import { waitingUnder, groupProjects, localDateTime, presets, threadsUnder, workspaceRows } from "./model.ts";
 
 const projects = [{ id: "alpha", name: "Alpha" }, { id: "beta", name: "Beta" }];
 const thread = { id: "one", projectId: "beta", createdAt: 1, parentThreadId: null, status: "idle" as const,
@@ -295,11 +295,13 @@ test("folders group separate worktrees and their child threads through rename, s
   assert.deepEqual(grouped.roots.map(t => t.id), ["unrelated"]);
   assert.deepEqual(grouped.folderGroups[0].roots.map(t => t.id), ["first", "second"]);
   assert.deepEqual(grouped.children.get("first")?.map(t => t.id), ["child"]);
+  assert.deepEqual(threadsUnder(grouped.folderGroups[0].roots, grouped.children).map(t => t.id), ["first", "child", "second"]);
   await call("renameFolder", { id, name: "Launch" });
   assert.equal((await view()).workFolder(rows[2])?.name, "Launch");
   const until = Date.now() + 60_000;
   await call("snooze", { id: "first", until });
-  assert.deepEqual((await view()).groups[1].folderGroups[0].roots.map(t => t.id), ["second"]);
+  const snoozed = (await view()).groups[1];
+  assert.deepEqual(threadsUnder(snoozed.folderGroups[0].roots, snoozed.children).map(t => t.id), ["second"]);
   await call("wake", { id: "first", until });
   assert.equal((await view()).workFolder(rows[0])?.id, id);
   await move("second", "project", "beta");

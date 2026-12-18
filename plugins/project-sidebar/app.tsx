@@ -10,7 +10,7 @@ import {
 import type { contract } from "./server";
 import { experimental_useRpcKeyedQuery as useKeyedQuery } from "@get-bb/plugin-sdk/app";
 import { messageTimesContract } from "./message-times";
-import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, workingFamilies, workspaceRows, wouldCycle, type Drop, type Placements, type WorkFolder } from "./model";
+import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, threadsUnder, workingFamilies, workspaceRows, wouldCycle, type Drop, type Placements, type WorkFolder } from "./model";
 import { usePortalScopeProps } from "./lib/portal-scope";
 
 const focusRing = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
@@ -140,6 +140,23 @@ function AppearancePicker({ name, value = automatic, save, close }: {
 }
 
 const warning = "inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-500/15 px-1.5 py-1 text-xs font-medium text-warning-text hover:bg-amber-500/25 " + focusRing;
+
+function GroupStatus({ rows }: { rows: PluginSidebarThread[] }) {
+  const running = rows.some(t => agentWorking(t.status, t.activity.backgroundAgents));
+  const unread = rows.some(t => t.isUnread);
+  if (!running && !unread) return null;
+  return <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+    {running && <>
+      <span className="sr-only">Contains running threads.</span>
+      <span aria-hidden="true" title="Contains running threads"
+        className="size-3 animate-spin rounded-full border-2 border-teal-600 border-t-transparent motion-reduce:animate-none" />
+    </>}
+    {unread && <>
+      <span className="sr-only">Contains unread threads.</span>
+      <span aria-hidden="true" title="Contains unread threads" className="size-2 rounded-full bg-primary" />
+    </>}
+  </span>;
+}
 
 function AttentionBadge({ rows, jump }: { rows: PluginSidebarThread[]; jump: (t: PluginSidebarThread) => void }) {
   if (!rows.length) return null;
@@ -427,6 +444,7 @@ function ThreadRow({ thread: t, active, depth, disclosure, attention, projectNam
       <a href={t.href} draggable={!until} data-project-thread={t.id} data-sidebar-thread-id={t.id} data-sidebar-thread-shortcut-target=""
         aria-keyshortcuts={shortcut?.ariaKeyshortcuts} aria-current={active ? "page" : undefined} title={t.displayTitle}
         className={"min-w-0 flex-1 self-stretch content-center truncate rounded-sm py-1 text-sm pointer-coarse:text-base max-md:text-base " + focusRing + (t.isUnread ? " font-semibold" : "")}>
+        {t.isUnread && <span className="sr-only">Unread, </span>}
         {t.displayTitle}
         {date && <span className="block truncate text-xs font-normal text-muted-foreground">{projectName} · {date}</span>}
       </a>
@@ -448,6 +466,7 @@ function ThreadRow({ thread: t, active, depth, disclosure, attention, projectNam
         </span>}
       </>}
       {!shortcut && <span className={ageVisibility}><ThreadAge threadId={t.id} now={now} /></span>}
+      {t.isUnread && <span aria-hidden="true" title="Unread" className="mx-1 size-2 shrink-0 rounded-full bg-primary" />}
     </div>
   </ThreadMenu>
     {picking && <SnoozePicker title={t.displayTitle} close={() => setPicking(false)} submit={until => snooze(t.id, until)} />}
@@ -703,6 +722,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
         {asleep.length ? "All threads are snoozed." : "Start a thread to see its project here."}
       </p>}
       {groups.map((g, index) => {
+        const projectCollapsed = folded.has(g.id);
         function badge(roots: PluginSidebarThread[]) {
           return <AttentionBadge rows={waitingUnder(roots, g.children)} jump={jump} />;
         }
@@ -808,12 +828,13 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
                 setDragged(g.id);
               }}
               aria-description={g.rows.length + (g.rows.length === 1 ? " thread" : " threads")}
-              onDragEnd={endDrag} onClick={() => toggle(g.id)} aria-expanded={!folded.has(g.id)}
+              onDragEnd={endDrag} onClick={() => toggle(g.id)} aria-expanded={!projectCollapsed}
               className={"flex min-h-8 min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md pl-0.5 pr-1 text-left text-[13px] font-medium hover:text-foreground pointer-coarse:min-h-11 max-md:min-h-11 pointer-coarse:text-sm max-md:text-sm " + focusRing}>
-              <Icon name={folded.has(g.id) ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
+              <Icon name={projectCollapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
               <ProjectMark name={g.name} appearance={layout.appearances?.[g.id]} />
               <span className={"truncate " + (g.rows.some(t => t.id === activeThreadId) ? "font-semibold text-primary" : "text-sidebar-foreground")}>{g.name}</span>
               {!!g.rows.length && <span aria-hidden className="shrink-0 text-[11px] font-normal tabular-nums text-muted-foreground opacity-0 group-hover/ps-row:opacity-100 group-has-[:focus-visible]/ps-row:opacity-100 pointer-coarse:opacity-100">{g.rows.length}</span>}
+              {projectCollapsed && <GroupStatus rows={g.rows} />}
             </button>
             <div className={rowActions + " pointer-coarse:w-auto max-md:w-auto pointer-coarse:pointer-events-auto max-md:pointer-events-auto pointer-coarse:opacity-100 max-md:opacity-100"}>
             <button aria-label={"New thread in " + g.name} title="New thread" className={smallButton}
@@ -830,7 +851,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
             <AttentionBadge rows={g.waiting} jump={jump} />
             </>}
           </div>
-          {!folded.has(g.id) && <Branch depth={0}>
+          {!projectCollapsed && <Branch depth={0}>
             {editingFolder?.projectId === g.id && !editingFolder.folder && <div className="flex pl-5">
               <NameEditor name="" label="Thread group name" title="New thread group" maxLength={100}
                 onSave={async name => { await rpc.call("createFolder", { projectId: g.id, name }); await refresh(); }}
@@ -852,6 +873,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
                       <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
                       <Icon name="GridView" className="size-3.5 shrink-0" />
                       <span className="truncate">{item.name}</span>
+                      {collapsed && <GroupStatus rows={threadsUnder(item.roots, g.children)} />}
                     </button>
                     {collapsed && badge(item.roots)}
                     <div className={rowActions + " pointer-coarse:w-auto max-md:w-auto pointer-coarse:pointer-events-auto max-md:pointer-events-auto pointer-coarse:opacity-100 max-md:opacity-100"}>

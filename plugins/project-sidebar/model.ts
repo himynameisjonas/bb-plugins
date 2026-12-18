@@ -228,19 +228,23 @@ export function localDateTime(date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export function waitingUnder<T extends Thread>(roots: T[], children: Map<string, T[]>) {
+export function threadsUnder<T extends Pick<Thread, "id">>(roots: T[], children: Map<string, T[]>) {
   const pending = [...roots].reverse();
   const seen = new Set<string>();
-  const waiting: T[] = [];
+  const rows: T[] = [];
   while (pending.length) {
     const row = pending.pop()!;
     if (seen.has(row.id)) continue;
     seen.add(row.id);
-    if (blocked(row)) waiting.push(row);
+    rows.push(row);
     const nested = children.get(row.id);
     if (nested) pending.push(...[...nested].reverse());
   }
-  return waiting;
+  return rows;
+}
+
+export function waitingUnder<T extends Thread>(roots: T[], children: Map<string, T[]>) {
+  return threadsUnder(roots, children).filter(blocked);
 }
 
 export const projectColors = ["Violet", "Blue", "Teal", "Green", "Rose", "Orange", "Indigo", "Slate"] as const;
