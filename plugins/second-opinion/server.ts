@@ -111,6 +111,8 @@ async function startReview(sdk: BbPluginApi["sdk"], sourceId: string) {
   const mention = `@thread:${source.id}`;
   const review = await sdk.threads.spawn({
     projectId: source.projectId,
+    parentThreadId: source.id,
+    parentNotifications: "stuck",
     providerId,
     model: model.model,
     environment: { type: "reuse", environmentId: environment.id },
