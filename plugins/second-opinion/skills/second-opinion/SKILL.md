@@ -5,5 +5,5 @@ description: Start a new review thread using a paired model from another provide
 
 Run `bb second-opinion review <thread-id> --json`. Omit the ID to review the
 current BB thread. The source must be an unarchived Claude Code or Codex thread
-with a ready workspace. The command starts the review and returns its thread
-ID, provider, and model.
+with a ready workspace. The command starts a child thread under the source
+and returns the review thread's ID, provider, and model.

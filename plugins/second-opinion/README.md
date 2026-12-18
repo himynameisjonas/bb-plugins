@@ -4,8 +4,8 @@ Click the eye button next to the thread's context usage circle. Hover or
 focus it to see which model will give the second opinion. The button uses
 the composer toolbar when the context circle is unavailable.
 The action is also available from **⋯ → Get a second opinion**, including
-when the composer is compact. The reviewer opens in a separate thread, uses
-the same workspace, and gets a link to the source conversation. Its prompt
+when the composer is compact. The reviewer opens in a child thread under
+the source conversation, uses the same workspace, and gets a link back. Its prompt
 asks for feedback on the PR, plan, work, or idea.
 
 | Source model | Preferred reviewer |
