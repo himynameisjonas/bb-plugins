@@ -744,7 +744,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
                   }}
                   onClick={() => toggle(key)} onDragEnter={() => { if (movingThread && collapsed) updateFold(next => next.delete(key)); }}
                   style={{ paddingLeft: 18 + Math.min(depth, 4) * 12 }}
-                  className={"flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md pr-2 text-left text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-foreground pointer-coarse:min-h-11 max-md:min-h-11 " + focusRing}>
+                  className={"flex min-h-7 min-w-0 flex-1 items-center gap-1 rounded-md pr-2 text-left text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-foreground pointer-coarse:min-h-11 max-md:min-h-11 " + focusRing}>
                   <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
                   <Icon name="GitBranch" className="size-3.5 shrink-0" />
                   <span className="min-w-0 flex-1 truncate">{row.label}</span>
@@ -842,13 +842,13 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
               const editing = editingFolder?.folder?.id === item.id;
               return <div key={item.id}>
                 <div data-work-folder-drop={item.id}
-                  className={"group/ps-row flex items-center rounded-md pl-5 " +
+                  className={"group/ps-row flex items-center rounded-md " +
                     (threadDrop?.kind === "workFolder" && threadDrop.id === item.id ? "ring-1 ring-inset ring-ring" : "")}>
                   {editing ? <NameEditor name={item.name} label="Thread group name" title="Rename thread group" maxLength={100}
                     onSave={async name => { await rpc.call("renameFolder", { id: item.id, name }); await refresh(); }}
                     onDone={() => setEditingFolder(null)} /> : <>
                     <button type="button" aria-expanded={!collapsed} onClick={() => toggle(key)} title={"Thread group · " + item.name} aria-description="Thread group"
-                      className={"flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md pr-2 text-left text-xs font-medium text-sidebar-foreground hover:bg-sidebar-accent pointer-coarse:min-h-11 max-md:min-h-11 " + focusRing}>
+                      className={"flex min-h-7 min-w-0 flex-1 items-center gap-1 rounded-md pl-[18px] pr-2 text-left text-xs font-medium text-sidebar-foreground hover:bg-sidebar-accent pointer-coarse:min-h-11 max-md:min-h-11 " + focusRing}>
                       <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
                       <Icon name="GridView" className="size-3.5 shrink-0" />
                       <span className="truncate">{item.name}</span>
