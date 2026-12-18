@@ -847,8 +847,8 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
                   {editing ? <NameEditor name={item.name} label="Thread group name" title="Rename thread group" maxLength={100}
                     onSave={async name => { await rpc.call("renameFolder", { id: item.id, name }); await refresh(); }}
                     onDone={() => setEditingFolder(null)} /> : <>
-                    <button type="button" aria-expanded={!collapsed} onClick={() => toggle(key)} title={"Thread group · " + item.name} aria-description="Thread group"
-                      className={"flex min-h-7 min-w-0 flex-1 items-center gap-1 rounded-md pl-[18px] pr-2 text-left text-xs font-medium text-sidebar-foreground hover:bg-sidebar-accent pointer-coarse:min-h-11 max-md:min-h-11 " + focusRing}>
+                    <button type="button" aria-expanded={!collapsed} onClick={() => toggle(key)} title={"Thread group · " + item.name} aria-description="Thread group" style={{ paddingLeft: 18 }}
+                      className={"flex min-h-7 min-w-0 flex-1 items-center gap-1 rounded-md pr-2 text-left text-xs font-medium text-sidebar-foreground hover:bg-sidebar-accent pointer-coarse:min-h-11 max-md:min-h-11 " + focusRing}>
                       <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
                       <Icon name="GridView" className="size-3.5 shrink-0" />
                       <span className="truncate">{item.name}</span>
