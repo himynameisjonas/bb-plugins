@@ -11,7 +11,7 @@ import type { z } from "zod";
 import type { contract } from "./server";
 import { experimental_useRpcKeyedQuery as useKeyedQuery } from "@get-bb/plugin-sdk/app";
 import { messageTimesContract } from "./message-times";
-import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, workingFamilies, workspaceRows, wouldCycle, type Drop, projectView, type WorkFolder } from "./model";
+import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, threadsUnder, workingFamilies, workspaceRows, wouldCycle, type Drop, projectView, type WorkFolder } from "./model";
 import { usePortalScopeProps } from "./lib/portal-scope";
 
 const focusRing = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
@@ -141,6 +141,23 @@ function AppearancePicker({ name, value = automatic, save, close }: {
 }
 
 const warning = "inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-500/15 px-1.5 py-1 text-xs font-medium text-warning-text hover:bg-amber-500/25 " + focusRing;
+
+function GroupStatus({ rows }: { rows: PluginSidebarThread[] }) {
+  const running = rows.some(t => agentWorking(t.status, t.activity.backgroundAgents));
+  const unread = rows.some(t => t.isUnread);
+  if (!running && !unread) return null;
+  return <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+    {running && <>
+      <span className="sr-only">Contains running threads.</span>
+      <span aria-hidden="true" title="Contains running threads"
+        className="size-3 animate-spin rounded-full border-2 border-teal-600 border-t-transparent motion-reduce:animate-none" />
+    </>}
+    {unread && <>
+      <span className="sr-only">Contains unread threads.</span>
+      <span aria-hidden="true" title="Contains unread threads" className="size-2 rounded-full bg-primary" />
+    </>}
+  </span>;
+}
 
 function AttentionBadge({ rows, jump }: { rows: PluginSidebarThread[]; jump: (t: PluginSidebarThread) => void }) {
   if (!rows.length) return null;
@@ -428,6 +445,7 @@ function ThreadRow({ thread: t, active, depth, disclosure, attention, projectNam
       <a href={t.href} draggable={!until} data-project-thread={t.id} data-sidebar-thread-id={t.id} data-sidebar-thread-shortcut-target=""
         aria-keyshortcuts={shortcut?.ariaKeyshortcuts} aria-current={active ? "page" : undefined} title={t.displayTitle}
         className={"min-w-0 flex-1 self-stretch content-center truncate rounded-sm py-1 text-sm pointer-coarse:text-base max-md:text-base " + focusRing + (t.isUnread ? " font-semibold" : "")}>
+        {t.isUnread && <span className="sr-only">Unread, </span>}
         {t.displayTitle}
         {date && <span className="block truncate text-xs font-normal text-muted-foreground">{projectName} · {date}</span>}
       </a>
@@ -449,6 +467,7 @@ function ThreadRow({ thread: t, active, depth, disclosure, attention, projectNam
         </span>}
       </>}
       {!shortcut && <span className={ageVisibility}><ThreadAge threadId={t.id} now={now} /></span>}
+      {t.isUnread && <span aria-hidden="true" title="Unread" className="mx-1 size-2 shrink-0 rounded-full bg-primary" />}
     </div>
   </ThreadMenu>
     {picking && <SnoozePicker title={t.displayTitle} close={() => setPicking(false)} submit={until => snooze(t.id, until)} />}
@@ -501,69 +520,40 @@ function workspaceKey(project: string, parent: string | null, environment: strin
     : ["workspace", project, parent, environment]);
 }
 
-function ProjectTabs({ tabs, active, attention, select, dragged, assign, save, remove }: {
-  tabs: Layout["projectGroups"]; active: string; attention: Set<string | undefined>;
-  select: (id: string) => void; dragged: string | null; assign: (project: string, group: string) => void;
-  save: (name: string, id?: string) => Promise<void>; remove: (id: string) => void;
+type GroupId = Layout["projectGroups"][number]["id"];
+
+function ProjectTabs({ tabs, active, attention, select, dragged, assign }: {
+  tabs: Layout["projectGroups"]; active: string; attention: Set<string>;
+  select: (id: string) => void; dragged: string | null; assign: (project: string, group: GroupId) => void;
 }) {
-  const [editing, setEditing] = useState<{ name: string; id?: string } | null>(null);
-  const [removing, setRemoving] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
-  const current = tabs.find(tab => tab.id === active);
-  const choices = [{ id: "", name: "All" }, ...tabs];
-  const compact = tabs.length > 3 || tabs.some(t => t.name.length > 12);
-  if (current && removing === current.id) return <div className="mx-3 my-2 text-xs">
-    <p className="break-words">Remove {current.name}? Its projects will stay in All.</p>
-    <div className="mt-1 flex justify-end gap-1">
-      <button type="button" className={"min-h-8 rounded px-2 hover:bg-accent " + focusRing} onClick={() => setRemoving(null)}>Cancel</button>
-      <button type="button" className={"min-h-8 rounded px-2 hover:bg-accent " + focusRing} onClick={() => {
-        setRemoving(null);
-        remove(current.id);
-      }}>Remove group</button>
-    </div>
-  </div>;
-  return <div className="mx-3 my-2 flex shrink-0 items-center gap-1">
-    {editing ? <NameEditor name={editing.name} label="Project group name" maxLength={40}
-      title={editing.id ? "Rename project group" : "New project group"}
-      onSave={name => save(name, editing.id)} onDone={() => setEditing(null)} /> : <>
-      {compact ? <select aria-label="Project group" value={active} onChange={e => select(e.target.value)}
-        className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs">
-        {choices.map(t => <option key={t.id} value={t.id}>{t.name}{t.id && attention.has(t.id) ? " (needs you)" : ""}</option>)}
-      </select> : <div role="group" aria-label="Project groups" className="flex min-w-0 flex-1 rounded-lg bg-muted p-0.5">
-        {choices.map(tab => {
-          const alert = tab.id && attention.has(tab.id);
-          const label = tab.name + (alert ? " (needs you)" : "");
-          return <button key={tab.id} type="button" aria-pressed={active === tab.id} aria-label={label} title={label}
-            onClick={() => select(tab.id)}
-            onDragOver={e => {
-              if (!dragged || !tab.id) return;
-              e.preventDefault();
-              e.dataTransfer.dropEffect = "move";
-              setOver(tab.id);
-            }}
-            onDragLeave={() => setOver(null)}
-            onDrop={e => {
-              setOver(null);
-              if (!dragged || !tab.id) return;
-              e.preventDefault();
-              assign(dragged, tab.id);
-            }}
-            className={"flex min-h-7 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1 text-xs font-medium pointer-coarse:min-h-10 max-md:min-h-10 " +
-              (active === tab.id ? "bg-background text-foreground shadow-sm " : "text-muted-foreground hover:text-foreground ") +
-              (dragged && over === tab.id ? "ring-1 ring-inset ring-ring " : "") + focusRing}>
-            <span className="truncate">{tab.name}</span>
-            {alert && <Icon name="CircleAlert" className="size-3 shrink-0 text-warning-text" />}
-          </button>;
-        })}
-      </div>}
-      <Options label="Project group options" icon="MoreHorizontal" choices={[
-        { label: "New project group…", run: () => setEditing({ name: "" }) },
-        ...(current ? [
-          { label: "Rename project group…", run: () => setEditing(current) },
-          { label: "Remove project group…", run: () => setRemoving(current.id) },
-        ] : []),
-      ]} />
-    </>}
+  const choices = [{ id: "" as const, name: "All" }, ...tabs];
+  return <div role="group" aria-label="Project groups" className="mx-3 my-2 flex shrink-0 rounded-lg bg-muted p-0.5">
+    {choices.map(tab => {
+      const alert = tab.id && attention.has(tab.id);
+      const label = tab.name + (alert ? " (needs you)" : "");
+      return <button key={tab.id} type="button" aria-pressed={active === tab.id} aria-label={label} title={label}
+        onClick={() => select(tab.id)}
+        onDragOver={e => {
+          if (!dragged || !tab.id) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          setOver(tab.id);
+        }}
+        onDragLeave={() => setOver(null)}
+        onDrop={e => {
+          setOver(null);
+          if (!dragged || !tab.id) return;
+          e.preventDefault();
+          assign(dragged, tab.id);
+        }}
+        className={"flex min-h-7 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1 text-xs font-medium pointer-coarse:min-h-10 max-md:min-h-10 " +
+          (active === tab.id ? "bg-background text-foreground shadow-sm " : "text-muted-foreground hover:text-foreground ") +
+          (dragged && over === tab.id ? "ring-1 ring-inset ring-ring " : "") + focusRing}>
+        <span className="truncate">{tab.name}</span>
+        {alert && <Icon name="CircleAlert" className="size-3 shrink-0 text-warning-text" />}
+      </button>;
+    })}
   </div>;
 }
 
@@ -620,7 +610,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
   useEffect(() => {
     try { localStorage.setItem("project-sidebar.group", selected); } catch { /* Storage can be disabled. */ }
   }, [selected]);
-  function assign(projectId: string, groupId: string | null) {
+  function assign(projectId: string, groupId: GroupId) {
     endDrag();
     void write(rpc.call("assignProject", { projectId, groupId }));
   }
@@ -776,19 +766,14 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
       <ThreadPicker waiting={false} rows={visibleThreads} project={projectName} jump={jump} next={nextWaiting} now={now} />
     </div>
     <ProjectTabs tabs={layout.projectGroups} active={view.active} attention={view.attention}
-      select={select} dragged={dragged} assign={assign}
-      save={async (name, id) => {
-        const saved = await rpc.call("saveProjectGroup", { name, id });
-        await refresh();
-        select(saved);
-      }}
-      remove={id => void write(rpc.call("removeProjectGroup", { id }), () => select(""))} />
+      select={select} dragged={dragged} assign={assign} />
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
       {!groups.length && <p role="status" className="px-2 py-4 text-xs leading-relaxed text-muted-foreground">
         {view.active ? "No projects to show. In All, open a project’s menu to move it here." :
           asleep.length ? "All threads are snoozed." : "Start a thread to see its project here."}
       </p>}
       {groups.map((g, index) => {
+        const projectCollapsed = folded.has(g.id);
         function badge(roots: PluginSidebarThread[]) {
           return <AttentionBadge rows={waitingUnder(roots, g.children)} jump={jump} />;
         }
@@ -848,7 +833,6 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
           ...layout.projectGroups.filter(tab => tab.id !== view.groupOf(g.id)).map(tab => ({
             label: "Move to “" + tab.name + "”", run: () => assign(g.id, tab.id),
           })),
-          ...(view.groupOf(g.id) ? [{ label: "Remove from project group", run: () => assign(g.id, null) }] : []),
           { label: "Project appearance…", run: () => setAppearanceProject(g.id) },
           { label: "Rename project", run: () => setEditingProject(g.id) },
           { label: "New thread group…", run: () => {
@@ -890,19 +874,20 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
               setEditingProject(current => current === g.id ? null : current);
               requestAnimationFrame(() => sidebar.current?.querySelector<HTMLButtonElement>(`[data-project-drop="${CSS.escape(g.id)}"] > button`)?.focus({ preventScroll: true }));
             }} /> : <>
-            <button type="button" draggable={g.pinned || !!layout.projectGroups.length} title={g.pinned ? "Drag to reorder pinned projects" : undefined}
+            <button type="button" draggable title={g.pinned ? "Drag to reorder pinned projects" : undefined}
               onDragStart={e => {
                 e.dataTransfer.setData("text/plain", g.name);
                 e.dataTransfer.effectAllowed = "move";
                 setDragged(g.id);
               }}
               aria-description={g.rows.length + (g.rows.length === 1 ? " thread" : " threads")}
-              onDragEnd={endDrag} onClick={() => toggle(g.id)} aria-expanded={!folded.has(g.id)}
+              onDragEnd={endDrag} onClick={() => toggle(g.id)} aria-expanded={!projectCollapsed}
               className={"flex min-h-8 min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md pl-0.5 pr-1 text-left text-[13px] font-medium hover:text-foreground pointer-coarse:min-h-11 max-md:min-h-11 pointer-coarse:text-sm max-md:text-sm " + focusRing}>
-              <Icon name={folded.has(g.id) ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
+              <Icon name={projectCollapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
               <ProjectMark name={g.name} appearance={layout.appearances?.[g.id]} />
               <span className={"truncate " + (g.rows.some(t => t.id === activeThreadId) ? "font-semibold text-primary" : "text-sidebar-foreground")}>{g.name}</span>
               {!!g.rows.length && <span aria-hidden className="shrink-0 text-[11px] font-normal tabular-nums text-muted-foreground opacity-0 group-hover/ps-row:opacity-100 group-has-[:focus-visible]/ps-row:opacity-100 pointer-coarse:opacity-100">{g.rows.length}</span>}
+              {projectCollapsed && <GroupStatus rows={g.rows} />}
             </button>
             <div className={rowActions + " pointer-coarse:w-auto max-md:w-auto pointer-coarse:pointer-events-auto max-md:pointer-events-auto pointer-coarse:opacity-100 max-md:opacity-100"}>
             <button aria-label={"New thread in " + g.name} title="New thread" className={smallButton}
@@ -919,7 +904,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
             <AttentionBadge rows={g.waiting} jump={jump} />
             </>}
           </div>
-          {!folded.has(g.id) && <Branch depth={0}>
+          {!projectCollapsed && <Branch depth={0}>
             {editingFolder?.projectId === g.id && !editingFolder.folder && <div className="flex pl-5">
               <NameEditor name="" label="Thread group name" title="New thread group" maxLength={100}
                 onSave={async name => { await rpc.call("createFolder", { projectId: g.id, name }); await refresh(); }}
@@ -941,6 +926,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
                       <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
                       <Icon name="GridView" className="size-3.5 shrink-0" />
                       <span className="truncate">{item.name}</span>
+                      {collapsed && <GroupStatus rows={threadsUnder(item.roots, g.children)} />}
                     </button>
                     {collapsed && badge(item.roots)}
                     <div className={rowActions + " pointer-coarse:w-auto max-md:w-auto pointer-coarse:pointer-events-auto max-md:pointer-events-auto pointer-coarse:opacity-100 max-md:opacity-100"}>

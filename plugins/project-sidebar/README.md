@@ -6,11 +6,9 @@ Project Sidebar groups visible threads by project. Pin a project to keep it in t
 
 ## Project tabs
 
-**All** shows the full list, including unassigned projects. Drag a project name onto **Work** or **Private**, or open its menu and choose **Move to** followed by the group name. Each project belongs to at most one group. **Remove from project group** leaves it in All. Pinned projects keep their relative order.
+Every project starts in **Work**. Drag its name onto **Private** or use **Move to “Private”** in the project menu. Move it back the same way. **All** shows both groups together. Pinned projects keep their relative order. Assignments sync across devices and each device remembers its selected tab.
 
-Use the menu beside the tabs to create a group, or select a group to rename or remove it. Removing a group keeps its projects and threads. Long names or more than three groups switch the tabs to a dropdown. The server stores groups and assignments. Each device remembers its selected tab.
-
-Search and the **Threads** attention count cover all groups. Opening a result from another group switches to that group, or to All for an unassigned project. An amber icon marks groups that need you.
+Search and the **Threads** attention count cover both groups. Opening a result from the other group switches tabs. An amber icon marks groups that need you.
 
 ## Organize projects and threads
 
@@ -35,7 +33,9 @@ Two or more visible sibling threads in the same BB environment share a collapsib
 
 Use the clock on a thread or its Snooze context menu to pick one hour, this evening at 17:00, tomorrow morning at 09:00, or next Monday at 09:00. At or after 17:00, the evening option switches to tomorrow evening. Select **Choose date and time…** for a custom wake time. All times are local. Snoozing a parent hides all its descendants, including threads nested across projects. The parent appears once in **Snoozed**. When its timer expires, you undo the snooze, or you choose **Wake now**, the family returns in place. A child with its own later timer stays snoozed. Sending a message wakes the thread and its snoozed ancestors, even if BB queues your message. Agent replies, new work, questions, and failures also wake the thread and its snoozed ancestors. A thread stays visible while an agent is working in it or any of its descendants.
 
-Use **Find thread** to search visible threads by title or project, including threads inside collapsed groups. Enter opens the first match. Hover or focus a project to see its thread count, including nested threads. A teal spinner means an agent is working. Bold titles mark unread replies.
+Use **Find thread** to search visible threads by title or project, including threads inside collapsed groups. Enter opens the first match. Hover or focus a project to see its thread count, including nested threads. A teal spinner means an agent is working. A dot at the right edge and a bold title mark unread threads.
+
+Collapsed project and thread group headings show a spinner while any thread inside is running and a dot while any is unread, including nested threads.
 
 The amber count in **Threads** lists pending interactions, thread errors and failed sends. It clears automatically as those conditions resolve. Project badges and badges on collapsed thread groups, workspaces and parent threads reveal the first blocked thread in that group. Hover anywhere in a project to see the ages of all its visible threads. Keyboard focus shows the focused thread’s age. **Alt+Shift+J** cycles through blocked threads while the sidebar is mounted. Hover a row to reveal Snooze and Archive side by side, or Tab to either action. On touchscreens, long-press a thread for the same actions. Hold Cmd to see BB’s numbered thread shortcuts. Archive uses BB’s native thread action. Thread rows support BB’s context menu and Cmd/Ctrl-click to open a split.
 

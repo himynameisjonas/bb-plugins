@@ -3,9 +3,10 @@ import test from "node:test";
 import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import plugin, { contract } from "./server.ts";
 import type { z } from "zod";
-import { projectView, waitingUnder, groupProjects, localDateTime, presets, workspaceRows } from "./model.ts";
+import { projectView, waitingUnder, groupProjects, localDateTime, presets, threadsUnder, workspaceRows } from "./model.ts";
 
 const projects = [{ id: "alpha", name: "Alpha" }, { id: "beta", name: "Beta" }];
+const list = async () => projects;
 const thread = { id: "one", projectId: "beta", createdAt: 1, parentThreadId: null, status: "idle" as const,
   hasPendingInteraction: false, queuedWork: "none" as const, isHidden: false, isArchived: false };
 
@@ -87,7 +88,7 @@ test("next Monday is always in the future, including on Monday", () => {
 });
 
 test("BB lifecycle events wake parked work while idle preserves a snooze; stale undo preserves newer snooze", async t => {
-  const { bb, harness } = createFakePluginHost({ sdk: { projects: { sidebarBootstrap: async () => bootstrap([thread]) } } });
+  const { bb, harness } = createFakePluginHost({ sdk: { projects: { list, sidebarBootstrap: async () => bootstrap([thread]) } } });
   t.after(() => harness.dispose());
   plugin(bb);
   const until = Date.now() + 60000;
@@ -109,7 +110,7 @@ test("BB lifecycle events wake parked work while idle preserves a snooze; stale 
 test("manual wake and expiry mark the snoozed thread unread without new messages", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: 100 });
   const { bb, harness } = createFakePluginHost({ sdk: {
-    projects: { sidebarBootstrap: async () => bootstrap([thread]) },
+    projects: { list, sidebarBootstrap: async () => bootstrap([thread]) },
     threads: { markUnread: async ({ threadId }) => makeThreadResponse({ id: threadId, lastReadAt: null }) },
   } });
   t.after(() => harness.dispose());
@@ -136,7 +137,7 @@ test("agent activity, blockers and fresh messages wake the nested thread and its
   const sibling = { ...child, id: "sibling" };
   const rows = [thread, child, grandchild, sibling].map(row => ({ ...row, archivedAt: null, visibility: "visible" }));
   const { bb, harness } = createFakePluginHost({ sdk: {
-    projects: { sidebarBootstrap: async () => bootstrap(rows) },
+    projects: { list, sidebarBootstrap: async () => bootstrap(rows) },
   } });
   t.after(() => harness.dispose());
   plugin(bb);
@@ -174,7 +175,7 @@ test("fresh output wakes a snoozed family even after the agent is idle", async t
     { seq: 2, type: "thread/name/updated", createdAt: Date.now() },
   ];
   const { bb, harness } = createFakePluginHost({ sdk: {
-    projects: { sidebarBootstrap: async () => bootstrap(rows) },
+    projects: { list, sidebarBootstrap: async () => bootstrap(rows) },
     threads: { events: { list: async ({ types, beforeSeq }) => events.filter(e =>
       e.seq < Number(beforeSeq) && types.includes(e.type)).slice(-1) } },
   } });
@@ -196,7 +197,7 @@ test("fresh output wakes a snoozed family even after the agent is idle", async t
 test("a working child keeps its family awake, including on the first layout after a reload", async t => {
   const child = { ...thread, id: "child", parentThreadId: thread.id, activity: { activeBackgroundAgentCount: 0 } };
   const rows = [thread, child];
-  const { bb, harness } = createFakePluginHost({ sdk: { projects: { sidebarBootstrap: async () => bootstrap(rows) } } });
+  const { bb, harness } = createFakePluginHost({ sdk: { projects: { list, sidebarBootstrap: async () => bootstrap(rows) } } });
   t.after(() => harness.dispose());
   plugin(bb);
   const until = Date.now() + 60000;
@@ -207,7 +208,7 @@ test("a working child keeps its family awake, including on the first layout afte
 });
 
 test("dragging pinned projects inserts beside the target and ignores a target that was unpinned", async t => {
-  const { bb, harness } = createFakePluginHost();
+  const { bb, harness } = createFakePluginHost({ sdk: { projects: { list } } });
   t.after(() => harness.dispose());
   plugin(bb);
   const order = async () => (await harness.callRpc("layout") as { pins: string[] }).pins;
@@ -229,7 +230,7 @@ test("thread moves reorder siblings, nest across projects, reject cycles and fil
   ].map(row => ({ ...row, parentThreadId: row.parentThreadId as string | null, archivedAt: null, visibility: "visible" }));
   const parents: [string, string | null][] = [];
   const { bb, harness } = createFakePluginHost({ sdk: {
-    projects: { sidebarBootstrap: async () => ({
+    projects: { list, sidebarBootstrap: async () => ({
       personalProject: { id: "personal", name: "Personal", threads: [] },
       projects: projects.map(p => ({ ...p, threads: rows.filter(t => t.projectId === p.id) })),
     }) },
@@ -269,7 +270,7 @@ test("folders group separate worktrees and their child threads through rename, s
     { ...thread, id: "other-project", projectId: "alpha", environment: null },
   ];
   const { bb, harness } = createFakePluginHost({ sdk: {
-    projects: { sidebarBootstrap: async () => bootstrap(rows) },
+    projects: { list, sidebarBootstrap: async () => bootstrap(rows) },
     threads: {
       update: async () => { assert.fail("Filing a family should preserve its parent links"); },
       markUnread: async () => {},
@@ -295,11 +296,13 @@ test("folders group separate worktrees and their child threads through rename, s
   assert.deepEqual(grouped.roots.map(t => t.id), ["unrelated"]);
   assert.deepEqual(grouped.folderGroups[0].roots.map(t => t.id), ["first", "second"]);
   assert.deepEqual(grouped.children.get("first")?.map(t => t.id), ["child"]);
+  assert.deepEqual(threadsUnder(grouped.folderGroups[0].roots, grouped.children).map(t => t.id), ["first", "child", "second"]);
   await call("renameFolder", { id, name: "Launch" });
   assert.equal((await view()).workFolder(rows[2])?.name, "Launch");
   const until = Date.now() + 60_000;
   await call("snooze", { id: "first", until });
-  assert.deepEqual((await view()).groups[1].folderGroups[0].roots.map(t => t.id), ["second"]);
+  const snoozed = (await view()).groups[1];
+  assert.deepEqual(threadsUnder(snoozed.folderGroups[0].roots, snoozed.children).map(t => t.id), ["second"]);
   await call("wake", { id: "first", until });
   assert.equal((await view()).workFolder(rows[0])?.id, id);
   await move("second", "project", "beta");
@@ -315,7 +318,7 @@ test("folders group separate worktrees and their child threads through rename, s
 test("composing from a folder validates the destination before starting the thread", async t => {
   const submitted: unknown[] = [];
   const { bb, harness } = createFakePluginHost({ sdk: {
-    projects: { sidebarBootstrap: async () => bootstrap([]) },
+    projects: { list, sidebarBootstrap: async () => bootstrap([]) },
     threads: { spawn: async request => {
       submitted.push(request);
       return makeThreadResponse({ id: "new-thread", projectId: "beta", createdAt: 123 });
@@ -354,7 +357,7 @@ test("moving a shared workspace heading files its visible roots together and pre
     { ...shared, id: "separately-filed" },
   ];
   const { bb, harness } = createFakePluginHost({ sdk: {
-    projects: { sidebarBootstrap: async () => bootstrap(rows) },
+    projects: { list, sidebarBootstrap: async () => bootstrap(rows) },
   } });
   t.after(() => harness.dispose());
   plugin(bb);
@@ -438,7 +441,7 @@ test("folded rows report each blocker once in display order, skipping idle and r
 });
 
 test("project marks persist across reload, support independent overrides and reset per project", async t => {
-  let host = createFakePluginHost({ sdk: { projects: { sidebarBootstrap: async () => bootstrap([]) } } });
+  let host = createFakePluginHost({ sdk: { projects: { list, sidebarBootstrap: async () => bootstrap([]) } } });
   t.after(() => host.harness.dispose());
   plugin(host.bb);
   const set = (projectId: string, color: string | null, icon: string | null) =>
@@ -458,7 +461,7 @@ test("project marks persist across reload, support independent overrides and res
 });
 
 test("two letters preserve case across reload and replace icons independently of color", async t => {
-  let host = createFakePluginHost({ sdk: { projects: { sidebarBootstrap: async () => bootstrap([]) } } });
+  let host = createFakePluginHost({ sdk: { projects: { list, sidebarBootstrap: async () => bootstrap([]) } } });
   t.after(() => host.harness.dispose());
   plugin(host.bb);
   const set = (letters?: string, icon: string | null = null) =>
@@ -490,43 +493,35 @@ test("shared headings skip names that repeat the project and prefer a distinct b
   assert.equal(label("CI changes", "mergify/dry-run"), "CI changes");
 });
 
-const defaultGroups = [{ id: "work", name: "Work", projectIds: [] }, { id: "private", name: "Private", projectIds: [] }];
+const defaultGroups = [{ id: "work", name: "Work", projectIds: ["alpha", "beta"] }, { id: "private", name: "Private", projectIds: [] }];
 
-test("project groups preserve pins and threads across assignment, rename and removal", async t => {
-  const { bb, harness } = createFakePluginHost({ sdk: { projects: { sidebarBootstrap: async () => bootstrap([thread]) } } });
-  t.after(() => harness.dispose());
-  plugin(bb);
-  const call = harness.callRpc.bind(harness);
-  const layout = async () => await call("layout") as z.infer<typeof contract.layout.output>;
-  await call("pin", { id: "beta", pinned: true });
-  const initial = await layout();
-  assert.deepEqual(initial.projectGroups, defaultGroups);
-  const assign = (groupId: string | null) => call("assignProject", { projectId: "beta", groupId });
-  await assign("work");
-  assert.deepEqual((await layout()).projectGroups[0].projectIds, ["beta"]);
-  await assign(null);
-  assert.deepEqual(await layout(), initial);
+test("existing and new projects default to Work while explicit Private choices survive reload", async t => {
+  const available = [...projects];
+  let host = createFakePluginHost({ sdk: { projects: { list: async () => available, sidebarBootstrap: async () => bootstrap([thread]) } } });
+  t.after(() => host.harness.dispose());
+  plugin(host.bb);
+  const layout = async () => await host.harness.callRpc("layout") as z.infer<typeof contract.layout.output>;
+  const assign = (groupId: string | null) => host.harness.callRpc("assignProject", { projectId: "beta", groupId });
+  assert.deepEqual((await layout()).projectGroups, defaultGroups);
   await assign("private");
-  const id = await call("saveProjectGroup", { name: "Weekend" });
-  await assign(id as string);
-  await call("saveProjectGroup", { id, name: "Hobbies" });
-  assert.deepEqual((await layout()).projectGroups, [...defaultGroups, { id, name: "Hobbies", projectIds: ["beta"] }]);
-  await assert.rejects(call("saveProjectGroup", { name: "work" }), /different/);
-  await assert.rejects(call("saveProjectGroup", { id, name: "All" }), /different/);
-  await assert.rejects(call("assignProject", { projectId: "gone", groupId: "work" }), /available/);
-  await call("removeProjectGroup", { id });
-  await assert.rejects(assign(id as string), /no longer exists/);
-  assert.deepEqual(await layout(), initial);
+  available.push({ id: "new", name: "New" });
+  host = await host.harness.lifecycle.reload(plugin);
+  assert.deepEqual((await layout()).projectGroups.map(g => g.projectIds), [["alpha", "new"], ["beta"]]);
+  await assert.rejects(assign(null));
+  await assert.rejects(assign("other"));
+  await assert.rejects(host.harness.callRpc("assignProject", { projectId: "gone", groupId: "work" }), /available/);
+  await assign("work");
+  assert.deepEqual((await layout()).projectGroups.map(g => g.projectIds), [["alpha", "beta", "new"], []]);
 });
 
 test("project tabs keep list order, reveal hidden blockers and fall back to All", () => {
   const rows = ["beta", "other", "alpha", "new"].map(id => ({ id, waiting: id === "other" ? [thread] : [] }));
   const tabs = [{ id: "work", projectIds: ["alpha", "beta"] }, { id: "private", projectIds: ["other"] }];
   const view = projectView(rows, tabs, "work");
-  assert.deepEqual(view.groups.map(p => p.id), ["beta", "alpha"]);
+  assert.deepEqual(view.groups.map(p => p.id), ["beta", "alpha", "new"]);
   assert.equal(view.attention.has("private"), true);
   assert.equal(view.reveal("other"), "private");
-  assert.equal(view.reveal("new"), "");
+  assert.equal(view.reveal("new"), "work");
   assert.equal(projectView(rows, tabs, "").reveal("other"), "");
   assert.deepEqual(projectView(rows, tabs, "removed").groups, rows);
 });

@@ -14,8 +14,8 @@ const timestamp = z.number().int().positive();
 const placement = z.object({ folder: id.nullable(), project: id, parent: id.nullable(), position: z.number(), workFolderId: id.optional() });
 const drop = z.object({ kind: z.enum(["project", "workFolder", "before", "after", "inside"]), id });
 const folderName = z.string().trim().min(1).max(100);
-const groupName = z.string().trim().min(1).max(40);
-const projectGroup = z.object({ id, name: groupName, projectIds: z.array(id) });
+const groupId = z.enum(["work", "private"]);
+const projectGroup = z.object({ id: groupId, name: z.string(), projectIds: z.array(id) });
 const workFolder = z.object({ id, projectId: id, name: folderName });
 const workspaceMove = z.object({
   projectId: id, environmentId: id, sourceFolderId: id.nullable(), destinationFolderId: id.nullable(),
@@ -40,9 +40,7 @@ export const contract = defineRpcContract({
     appearances: z.record(id, appearance),
     snoozes: z.record(id, timestamp), pins: z.array(id), placements: z.record(id, placement), workFolders: z.array(workFolder),
   }) },
-  saveProjectGroup: { input: z.object({ id: id.optional(), name: groupName }), output: id },
-  removeProjectGroup: { input: z.object({ id }), output: z.null() },
-  assignProject: { input: z.object({ projectId: id, groupId: id.nullable() }), output: z.null() },
+  assignProject: { input: z.object({ projectId: id, groupId }), output: z.null() },
   createFolderThread: { input: z.object({ folderId: id, request: folderThreadRequest }),
     output: z.object({ threadId: id, filed: z.boolean() }) },
   createFolder: { input: z.object({ projectId: id, name: folderName }), output: workFolder },
@@ -119,10 +117,17 @@ export default function plugin(bb: BbPluginApi) {
      CREATE TABLE project_membership (projectId TEXT PRIMARY KEY, groupId TEXT NOT NULL)`,
   ]);
   const changed = () => bb.realtime.publish("layout-changed", {});
-  function projectGroups() {
-    const groups = db.prepare("SELECT id, name FROM project_groups ORDER BY rowid").all() as { id: string; name: string }[];
-    const members = db.prepare("SELECT projectId, groupId FROM project_membership ORDER BY projectId").all() as { projectId: string; groupId: string }[];
-    return groups.map(group => ({ ...group, projectIds: members.filter(m => m.groupId === group.id).map(m => m.projectId) }));
+  async function projectGroups() {
+    const projects = await bb.sdk.projects.list({ includePersonal: true });
+    const privateIds = new Set((db.prepare("SELECT projectId FROM project_membership WHERE groupId = 'private'").all() as { projectId: string }[])
+      .map(row => row.projectId));
+    const work: string[] = [];
+    const personal: string[] = [];
+    for (const { id } of projects) (privateIds.has(id) ? personal : work).push(id);
+    return [
+      { id: "work" as const, name: "Work", projectIds: work },
+      { id: "private" as const, name: "Private", projectIds: personal },
+    ];
   }
   const pins = () => (db.prepare("SELECT id FROM pins ORDER BY position").all() as {id: string}[]).map(p => p.id);
   const placements = (): Placements => Object.fromEntries(
@@ -316,35 +321,12 @@ export default function plugin(bb: BbPluginApi) {
       const marks = db.prepare("SELECT projectId, color, icon, letters FROM project_appearance").all() as (Omit<ProjectAppearance, "letters"> & { projectId: string; letters: string | null })[];
       const appearances = Object.fromEntries(marks.map(({ projectId, color, icon, letters }) =>
         [projectId, letters ? { color, icon, letters } : { color, icon }]));
-      return { projectGroups: projectGroups(), appearances, pins: pins(), placements: placements(), snoozes: snoozes(), workFolders: workFolders() };
+      return { projectGroups: await projectGroups(), appearances, pins: pins(), placements: placements(), snoozes: snoozes(), workFolders: workFolders() };
     },
-    saveProjectGroup: ({ id, name }) => queueLayoutChange(() => {
-      const groups = projectGroups();
-      if (id && !groups.some(g => g.id === id)) throw new Error("This project group no longer exists.");
-      if (name.toLowerCase() === "all" || groups.some(g => g.id !== id && g.name.toLowerCase() === name.toLowerCase()))
-        throw new Error("Choose a different project group name.");
-      const groupId = id ?? randomUUID();
-      db.prepare("INSERT INTO project_groups VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name").run(groupId, name);
-      changed();
-      return groupId;
-    }),
-    removeProjectGroup: ({ id }) => queueLayoutChange(() => {
-      db.transaction(() => {
-        db.prepare("DELETE FROM project_membership WHERE groupId = ?").run(id);
-        db.prepare("DELETE FROM project_groups WHERE id = ?").run(id);
-      })();
-      changed();
-      return null;
-    }),
     assignProject: ({ projectId, groupId }) => queueLayoutChange(async () => {
-      const snapshot = await bb.sdk.projects.sidebarBootstrap();
-      if (![snapshot.personalProject, ...snapshot.projects].some(project => project.id === projectId))
-        throw new Error("This project is no longer available.");
-      if (groupId) {
-        if (!db.prepare("SELECT 1 FROM project_groups WHERE id = ?").get(groupId))
-          throw new Error("This project group no longer exists.");
-        db.prepare("INSERT OR REPLACE INTO project_membership VALUES (?, ?)").run(projectId, groupId);
-      } else db.prepare("DELETE FROM project_membership WHERE projectId = ?").run(projectId);
+      const projects = await bb.sdk.projects.list({ includePersonal: true });
+      if (!projects.some(project => project.id === projectId)) throw new Error("This project is no longer available.");
+      db.prepare("INSERT OR REPLACE INTO project_membership VALUES (?, ?)").run(projectId, groupId);
       changed();
       return null;
     }),
