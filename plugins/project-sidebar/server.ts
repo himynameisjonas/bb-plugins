@@ -37,9 +37,11 @@ const folderThreadRequest = z.object({
 export const contract = defineRpcContract({
   layout: { input: z.null(), output: z.object({
     projectGroups: z.array(projectGroup),
+    personalThreads: z.record(id, groupId),
     appearances: z.record(id, appearance),
     snoozes: z.record(id, timestamp), pins: z.array(id), placements: z.record(id, placement), workFolders: z.array(workFolder),
   }) },
+  assignPersonalThread: { input: z.object({ threadId: id, groupId }), output: z.null() },
   assignProject: { input: z.object({ projectId: id, groupId }), output: z.null() },
   createFolderThread: { input: z.object({ folderId: id, request: folderThreadRequest }),
     output: z.object({ threadId: id, filed: z.boolean() }) },
@@ -115,6 +117,7 @@ export default function plugin(bb: BbPluginApi) {
     `CREATE TABLE project_groups (id TEXT PRIMARY KEY, name TEXT NOT NULL);
      INSERT INTO project_groups VALUES ('work', 'Work'), ('private', 'Private');
      CREATE TABLE project_membership (projectId TEXT PRIMARY KEY, groupId TEXT NOT NULL)`,
+    "CREATE TABLE personal_thread_group (threadId TEXT PRIMARY KEY, groupId TEXT NOT NULL)",
   ]);
   const changed = () => bb.realtime.publish("layout-changed", {});
   async function projectGroups() {
@@ -155,7 +158,7 @@ export default function plugin(bb: BbPluginApi) {
     function displayedParent(t: typeof threads[number]) {
       return t.parentThreadId && index.byId.has(t.parentThreadId) ? t.parentThreadId : null;
     }
-    return { projects, saved, folders, index, parked, displayedParent };
+    return { projects, saved, folders, index, parked, displayedParent, personalId: snapshot.personalProject.id };
   }
   const putPlacement = db.prepare("INSERT OR REPLACE INTO thread_placement (id, folder, project, parent, position, workFolderId) VALUES (?, ?, ?, ?, ?, ?)");
   async function moveWorkspace({ projectId, environmentId, sourceFolderId, destinationFolderId }: z.infer<typeof workspaceMove>) {
@@ -321,8 +324,19 @@ export default function plugin(bb: BbPluginApi) {
       const marks = db.prepare("SELECT projectId, color, icon, letters FROM project_appearance").all() as (Omit<ProjectAppearance, "letters"> & { projectId: string; letters: string | null })[];
       const appearances = Object.fromEntries(marks.map(({ projectId, color, icon, letters }) =>
         [projectId, letters ? { color, icon, letters } : { color, icon }]));
-      return { projectGroups: await projectGroups(), appearances, pins: pins(), placements: placements(), snoozes: snoozes(), workFolders: workFolders() };
+      const assignments = db.prepare("SELECT threadId, groupId FROM personal_thread_group").all() as { threadId: string; groupId: z.infer<typeof groupId> }[];
+      const personalThreads = Object.fromEntries(assignments.map(row => [row.threadId, row.groupId]));
+      return { projectGroups: await projectGroups(), personalThreads, appearances, pins: pins(), placements: placements(), snoozes: snoozes(), workFolders: workFolders() };
     },
+    assignPersonalThread: ({ threadId, groupId }) => queueLayoutChange(async () => {
+      const { index, personalId, displayedParent } = await readThreadLayout();
+      const thread = index.byId.get(threadId);
+      if (!thread || index.folder(thread) !== personalId || displayedParent(thread))
+        throw new Error("Choose a top-level thread in Personal.");
+      db.prepare("INSERT OR REPLACE INTO personal_thread_group VALUES (?, ?)").run(threadId, groupId);
+      changed();
+      return null;
+    }),
     assignProject: ({ projectId, groupId }) => queueLayoutChange(async () => {
       const projects = await bb.sdk.projects.list({ includePersonal: true });
       if (!projects.some(project => project.id === projectId)) throw new Error("This project is no longer available.");

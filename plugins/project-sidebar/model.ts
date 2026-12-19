@@ -84,7 +84,7 @@ export function threadIndex<T extends Thread>(projects: readonly Project[], thre
     const saved = id ? workFoldersById.get(id) : undefined;
     return saved?.projectId === project ? saved : undefined;
   }
-  return { live, byId, folder, position, workFolder };
+  return { live, byId, folder, position, workFolder, rootOf };
 }
 
 export function wouldCycle(id: string, parent: string | null, byId: ReadonlyMap<string, {parentThreadId: string | null}>) {
@@ -170,7 +170,7 @@ export function groupProjects<T extends Thread>(projects: readonly Project[], th
   }).sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity)
     || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   asleep.sort((a, b) => snoozes[a.id] - snoozes[b.id] || a.id.localeCompare(b.id));
-  return { groups, asleep, folder: index.folder, workFolder: index.workFolder };
+  return { groups, asleep, rootOf: index.rootOf, folder: index.folder, workFolder: index.workFolder };
 }
 
 type Workspace = Pick<NonNullable<PluginSidebarThread["environment"]>, "id" | "name" | "branchName" | "path" | "isWorktree">;
@@ -256,16 +256,32 @@ export type ProjectAppearance = {
   icon: typeof projectIcons[number] | null;
 };
 
-export function projectView<T extends { id: string; waiting: readonly unknown[] }>(
-  projects: T[], tabs: { id: string; projectIds: string[] }[], selected: string,
+export function projectView<T extends Thread>(
+  layout: ReturnType<typeof groupProjects<T>>, tabs: { id: string; projectIds: string[] }[], selected: string,
+  personalId?: string, personalThreads: Record<string, string> = {},
 ) {
   const membership = new Map(tabs.flatMap(tab => tab.projectIds.map(id => [id, tab.id] as const)));
   const active = tabs.some(tab => tab.id === selected) ? selected : "";
   const groupOf = (id: string) => membership.get(id) ?? "work";
   const includes = (id: string) => !active || groupOf(id) === active;
-  const attention = new Set(projects.filter(p => p.waiting.length).map(p => groupOf(p.id)));
+  function threadGroup(t: T) {
+    const id = layout.folder(t);
+    return id === personalId ? personalThreads[layout.rootOf(t).id] ?? groupOf(id) : groupOf(id);
+  }
+  const visible = (t: T) => !active || threadGroup(t) === active;
+  const attention = new Set(layout.groups.flatMap(p => p.waiting.map(threadGroup)));
+  const groups = layout.groups.flatMap(p => {
+    if (!active || p.id !== personalId) return includes(p.id) ? [p] : [];
+    const rows = p.rows.filter(visible);
+    const folderGroups = p.folderGroups.flatMap(folder => {
+      const roots = folder.roots.filter(visible);
+      return roots.length || (!folder.roots.length && includes(p.id)) ? [{ ...folder, roots }] : [];
+    });
+    if (!rows.length && !folderGroups.length && !p.pinned) return [];
+    return [{ ...p, rows, folderGroups, roots: p.roots.filter(visible), waiting: p.waiting.filter(visible) }];
+  });
   return {
-    active, includes, attention, groups: projects.filter(p => includes(p.id)),
-    reveal: (id: string) => active && groupOf(id), groupOf,
+    active, includes, attention, groups, groupOf, threadGroup,
+    reveal: (t: T) => active && threadGroup(t),
   };
 }

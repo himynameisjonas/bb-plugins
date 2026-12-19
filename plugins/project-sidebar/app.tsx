@@ -407,7 +407,7 @@ function ThreadRow({ thread: t, active, depth, disclosure, attention, projectNam
   const target = threadActionTarget(t);
   const inline: PluginThreadActionsInlineItem[] = moves.map(choice => ({
     key: choice.label, group: experimental_THREAD_ACTION_GROUPS.organize,
-    action: { label: choice.label, icon: choice.label === "Move up" ? "ArrowUp" : "ArrowDown", run: choice.run, disabled: choice.disabled },
+    action: { label: choice.label, icon: choice.label === "Move up" ? "ArrowUp" : choice.label === "Move down" ? "ArrowDown" : "LayoutList", run: choice.run, disabled: choice.disabled },
   }));
   if (filing) {
     const items = filing.folders.filter(folder => folder.id !== filing.currentId)
@@ -537,6 +537,7 @@ function ProjectTabs({ tabs, active, attention, select, dragged, assign }: {
         onDragOver={e => {
           if (!dragged || !tab.id) return;
           e.preventDefault();
+          e.stopPropagation();
           e.dataTransfer.dropEffect = "move";
           setOver(tab.id);
         }}
@@ -545,6 +546,7 @@ function ProjectTabs({ tabs, active, attention, select, dragged, assign }: {
           setOver(null);
           if (!dragged || !tab.id) return;
           e.preventDefault();
+          e.stopPropagation();
           assign(dragged, tab.id);
         }}
         className={"flex min-h-7 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1 text-xs font-medium pointer-coarse:min-h-10 max-md:min-h-10 " +
@@ -598,14 +600,24 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
     try { localStorage.setItem("project-sidebar.collapsed", JSON.stringify([...folded])); } catch { /* Storage can be disabled. */ }
   }, [folded]);
   const toggle = (id: string) => updateFold(next => { if (next.has(id)) next.delete(id); else next.add(id); });
-  const { groups: allGroups, asleep, folder, workFolder } = useMemo(() => groupProjects(projects, threads, layout?.pins ?? [],
+  const grouped = useMemo(() => groupProjects(projects, threads, layout?.pins ?? [],
     layout?.snoozes ?? {}, Date.now(), layout?.placements, layout?.workFolders), [projects, threads, layout]);
   const byId = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
   const names = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects]);
   const [selected, select] = useState(() => {
     try { return localStorage.getItem("project-sidebar.group") ?? ""; } catch { return ""; }
   });
-  const view = projectView(allGroups, layout?.projectGroups ?? [], selected);
+  const { groups: allGroups, asleep, folder, workFolder, rootOf } = grouped;
+  const personalId = projects.find(p => p.isPersonal)?.id;
+  const view = useMemo(() => projectView(grouped, layout?.projectGroups ?? [], selected, personalId, layout?.personalThreads),
+    [grouped, layout, selected, personalId]);
+  const movingRow = movingThread ? byId.get(movingThread) : undefined;
+  const draggedPersonal = movingRow && folder(movingRow) === personalId && rootOf(movingRow) === movingRow ? movingRow.id : null;
+  function assignPersonalThread(threadId: string, groupId: GroupId) {
+    setMoving(null);
+    setThreadDrop(null);
+    void write(rpc.call("assignPersonalThread", { threadId, groupId }));
+  }
   const groups = view.groups;
   useEffect(() => {
     try { localStorage.setItem("project-sidebar.group", selected); } catch { /* Storage can be disabled. */ }
@@ -618,7 +630,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
   const projectName = (t: PluginSidebarThread) => names.get(folder(t)) ?? "";
   const waiting = allGroups.flatMap(group => group.waiting);
   function jump(thread: PluginSidebarThread) {
-    select(view.reveal(folder(thread)));
+    select(view.reveal(thread));
     updateFold(next => {
       const project = folder(thread);
       next.delete(project);
@@ -724,6 +736,12 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
     return { kind, id: target.id };
   }
   function threadRow(t: PluginSidebarThread, depth: number, hasChildren: boolean, until?: number, moves: Choice[] = [], filing?: Parameters<typeof ThreadRow>[0]["filing"], attention?: ReactNode) {
+    if (folder(t) === personalId && rootOf(t) === t) {
+      const destination = layout?.projectGroups.find(tab => tab.id !== view.threadGroup(t));
+      if (destination) moves = [...moves, {
+        label: "Move to " + destination.name, run: () => assignPersonalThread(t.id, destination.id),
+      }];
+    }
     return <ThreadRow key={t.id} thread={t} active={t.id === activeThreadId} depth={depth} now={now}
       attention={attention} disclosure={hasChildren && foldButton(t.id, "Child threads of " + t.displayTitle)}
       projectName={names.get(folder(t))} until={until} working={working.has(t.id)} snooze={snooze} wake={wake} moves={moves} filing={filing}
@@ -766,14 +784,16 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
       <ThreadPicker waiting={false} rows={visibleThreads} project={projectName} jump={jump} next={nextWaiting} now={now} />
     </div>
     <ProjectTabs tabs={layout.projectGroups} active={view.active} attention={view.attention}
-      select={select} dragged={dragged} assign={assign} />
+      select={select} dragged={draggedPersonal ?? (dragged === personalId ? null : dragged)}
+      assign={draggedPersonal ? assignPersonalThread : assign} />
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
       {!groups.length && <p role="status" className="px-2 py-4 text-xs leading-relaxed text-muted-foreground">
-        {view.active ? "No projects to show. In All, open a project’s menu to move it here." :
+        {view.active ? "No projects to show. In All, drag a project or a Personal thread onto this tab." :
           asleep.length ? "All threads are snoozed." : "Start a thread to see its project here."}
       </p>}
       {groups.map((g, index) => {
         const projectCollapsed = folded.has(g.id);
+        const projectFolders = g.id === personalId ? layout.workFolders.filter(f => f.projectId === g.id) : g.folderGroups;
         function badge(roots: PluginSidebarThread[]) {
           return <AttentionBadge rows={waitingUnder(roots, g.children)} jump={jump} />;
         }
@@ -786,7 +806,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
               { label: "Move down", disabled: !below, run: () => below && moveThread(t.id, { kind: "after", id: below.id }) },
             ];
             const filing = !t.parentThreadId ? {
-              folders: g.folderGroups, currentId: folderId,
+              folders: projectFolders, currentId: folderId,
               move: (id: string | null) => moveThread(t.id, id ? { kind: "workFolder", id } : { kind: "project", id: g.id }),
             } : undefined;
             return <div key={t.id}>{threadRow(t, level, !!children.length, undefined, moves, filing, folded.has(t.id) && badge(children))}
@@ -799,7 +819,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
             const collapsed = folded.has(key);
             const count = `${row.members.length} threads`;
             const source = { projectId: g.id, environmentId: row.id, sourceFolderId: folderId ?? null };
-            const workspaceChoices = parent ? [] : g.folderGroups.filter(folder => folder.id !== folderId)
+            const workspaceChoices = parent ? [] : projectFolders.filter(folder => folder.id !== folderId)
               .map(folder => ({ label: "Move to " + folder.name, run: () => moveWorkspace(source, folder.id) }));
             if (!parent && folderId) workspaceChoices.push({ label: "Remove from group", run: () => moveWorkspace(source, null) });
             const canMove = workspaceChoices.length > 0;
@@ -830,7 +850,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
           });
         }
         const choices = [
-          ...layout.projectGroups.filter(tab => tab.id !== view.groupOf(g.id)).map(tab => ({
+          ...layout.projectGroups.filter(tab => g.id !== personalId && tab.id !== view.groupOf(g.id)).map(tab => ({
             label: "Move to “" + tab.name + "”", run: () => assign(g.id, tab.id),
           })),
           { label: "Project appearance…", run: () => setAppearanceProject(g.id) },
@@ -874,7 +894,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
               setEditingProject(current => current === g.id ? null : current);
               requestAnimationFrame(() => sidebar.current?.querySelector<HTMLButtonElement>(`[data-project-drop="${CSS.escape(g.id)}"] > button`)?.focus({ preventScroll: true }));
             }} /> : <>
-            <button type="button" draggable title={g.pinned ? "Drag to reorder pinned projects" : undefined}
+            <button type="button" draggable={g.id !== personalId || g.pinned} title={g.pinned ? "Drag to reorder pinned projects" : undefined}
               onDragStart={e => {
                 e.dataTransfer.setData("text/plain", g.name);
                 e.dataTransfer.effectAllowed = "move";

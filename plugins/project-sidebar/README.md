@@ -8,6 +8,8 @@ Project Sidebar groups visible threads by project. Pin a project to keep it in t
 
 Every project starts in **Work**. Drag its name onto **Private** or use **Move to “Private”** in the project menu. Move it back the same way. **All** shows both groups together. Pinned projects keep their relative order. Assignments sync across devices and each device remembers its selected tab.
 
+**Personal** can appear in both tabs. Drag a top-level Personal thread onto a tab or right-click it and choose **Move to Private** or **Move to Work**. Replies follow their parent. Other Personal threads stay where they are. Threads without an individual assignment follow Personal’s existing setting, which defaults to Work.
+
 Search and the **Threads** attention count cover both groups. Opening a result from the other group switches tabs. An amber icon marks groups that need you.
 
 ## Organize projects and threads

@@ -104,7 +104,7 @@ test("BB lifecycle events wake parked work while idle preserves a snooze; stale 
   }
   for (const id of ["alpha", "beta"]) await harness.callRpc("pin", { id, pinned: true });
   await harness.callRpc("move", { id: "beta", direction: "up" });
-  assert.deepEqual(await harness.callRpc("layout"), { projectGroups: defaultGroups, appearances: {}, pins: ["beta", "alpha"], snoozes: {}, placements: {}, workFolders: [] });
+  assert.deepEqual(await harness.callRpc("layout"), { personalThreads: {}, projectGroups: defaultGroups, appearances: {}, pins: ["beta", "alpha"], snoozes: {}, placements: {}, workFolders: [] });
 });
 
 test("manual wake and expiry mark the snoozed thread unread without new messages", async t => {
@@ -122,12 +122,12 @@ test("manual wake and expiry mark the snoozed thread unread without new messages
     harness.callRpc("wake", { id: "one", until: 200 }),
     harness.callRpc("wake", { id: "one", until: 200 }),
   ]);
-  assert.deepEqual(await harness.callRpc("layout"), { projectGroups: defaultGroups, appearances: {}, pins: [], snoozes: {}, placements: {}, workFolders: [] });
+  assert.deepEqual(await harness.callRpc("layout"), { personalThreads: {}, projectGroups: defaultGroups, appearances: {}, pins: [], snoozes: {}, placements: {}, workFolders: [] });
   assert.deepEqual(markUnreadCalls(), [[{ threadId: "one" }]]);
 
   await harness.callRpc("snooze", { id: "one", until: 300 });
   t.mock.timers.setTime(300);
-  assert.deepEqual(await harness.callRpc("layout"), { projectGroups: defaultGroups, appearances: {}, pins: [], snoozes: {}, placements: {}, workFolders: [] });
+  assert.deepEqual(await harness.callRpc("layout"), { personalThreads: {}, projectGroups: defaultGroups, appearances: {}, pins: [], snoozes: {}, placements: {}, workFolders: [] });
   assert.deepEqual(markUnreadCalls(), [[{ threadId: "one" }], [{ threadId: "one" }]]);
 });
 
@@ -515,13 +515,59 @@ test("existing and new projects default to Work while explicit Private choices s
 });
 
 test("project tabs keep list order, reveal hidden blockers and fall back to All", () => {
-  const rows = ["beta", "other", "alpha", "new"].map(id => ({ id, waiting: id === "other" ? [thread] : [] }));
+  const rows = ["beta", "other", "alpha", "new"].map(id => ({ ...thread, id, projectId: id, hasPendingInteraction: id === "other" }));
+  const grouped = groupProjects(rows.map(({ id }) => ({ id, name: id })), rows, rows.map(t => t.id), {}, 0);
   const tabs = [{ id: "work", projectIds: ["alpha", "beta"] }, { id: "private", projectIds: ["other"] }];
-  const view = projectView(rows, tabs, "work");
+  const view = projectView(grouped, tabs, "work");
   assert.deepEqual(view.groups.map(p => p.id), ["beta", "alpha", "new"]);
   assert.equal(view.attention.has("private"), true);
-  assert.equal(view.reveal("other"), "private");
-  assert.equal(view.reveal("new"), "work");
-  assert.equal(projectView(rows, tabs, "").reveal("other"), "");
-  assert.deepEqual(projectView(rows, tabs, "removed").groups, rows);
+  assert.equal(view.reveal(rows[1]), "private");
+  assert.equal(view.reveal(rows[3]), "work");
+  assert.equal(projectView(grouped, tabs, "").reveal(rows[1]), "");
+  assert.deepEqual(projectView(grouped, tabs, "removed").groups, grouped.groups);
+});
+
+test("Personal threads split by family, including grouped roots and blocked descendants", async t => {
+  const personal = { id: "personal", name: "Personal" };
+  const home = { ...thread, projectId: personal.id, id: "home" };
+  const child = { ...home, id: "reply", parentThreadId: home.id, hasPendingInteraction: true };
+  const office = { ...home, id: "office" };
+  const rows = [home, child, office];
+  const snapshot = bootstrap([thread]);
+  let host = createFakePluginHost({ sdk: { projects: {
+    list: async () => [...projects, personal],
+    sidebarBootstrap: async () => ({ ...snapshot, personalProject: { ...personal, threads: rows.map(row => ({
+      ...row, archivedAt: null, visibility: "visible", activity: { activeBackgroundAgentCount: 0 },
+    })) } }),
+  } } });
+  t.after(() => host.harness.dispose());
+  plugin(host.bb);
+  const assign = (threadId: string, groupId: string) => host.harness.callRpc("assignPersonalThread", { threadId, groupId });
+  await assert.rejects(assign(thread.id, "private"), /top-level/);
+  await assert.rejects(assign(child.id, "private"), /top-level/);
+  await assert.rejects(assign("missing", "private"), /top-level/);
+  await assign(home.id, "private");
+  host = await host.harness.lifecycle.reload(plugin);
+  const grouped = groupProjects([personal], rows, [], {}, 0, {
+    home: { folder: null, project: personal.id, parent: null, position: 0, workFolderId: "plans" },
+  }, [{ id: "plans", projectId: personal.id, name: "Plans" }]);
+  async function tab(selected: string) {
+    const data = await host.harness.callRpc("layout") as z.infer<typeof contract.layout.output>;
+    return projectView(grouped, data.projectGroups, selected, personal.id, data.personalThreads);
+  }
+  const work = await tab("work");
+  assert.deepEqual(work.groups[0].rows, [office]);
+  assert.deepEqual(work.groups[0].waiting, []);
+  assert.deepEqual(work.groups[0].folderGroups, []);
+  assert.deepEqual([...work.attention], ["private"]);
+  assert.equal(work.reveal(child), "private");
+  const other = await tab("private");
+  assert.deepEqual(other.groups[0].folderGroups[0].roots, [home]);
+  assert.deepEqual(other.groups[0].children.get(home.id), [child]);
+  assert.deepEqual(other.groups[0].waiting, [child]);
+  assert.equal(other.reveal(office), "work");
+  assert.equal((await tab("")).groups[0].rows.length, 3);
+  await assign(home.id, "work");
+  assert.deepEqual((await tab("private")).groups, []);
+  assert.equal((await tab("work")).groups[0].rows.length, 3);
 });
