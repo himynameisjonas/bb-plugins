@@ -7,10 +7,11 @@ import {
   experimental_useThreadActions as useThreadActions, experimental_ThreadStatusGlyph as StatusGlyph, experimental_useSidebarThreads as useThreads,
   useBbNavigate, useSdk, useSettings, useSidebarThreadShortcut, useRealtime, useRealtimeConnectionState, useRpc, type PluginSidebarThread, type PluginThreadListProps, type PluginNavPanelProps, type PluginThreadActionTarget, type PluginThreadActionsInlineItem,
 } from "@get-bb/plugin-sdk/app";
+import type { z } from "zod";
 import type { contract } from "./server";
 import { experimental_useRpcKeyedQuery as useKeyedQuery } from "@get-bb/plugin-sdk/app";
 import { messageTimesContract } from "./message-times";
-import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, workingFamilies, workspaceRows, wouldCycle, type Drop, type Placements, type WorkFolder } from "./model";
+import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, workingFamilies, workspaceRows, wouldCycle, type Drop, projectView, type WorkFolder } from "./model";
 import { usePortalScopeProps } from "./lib/portal-scope";
 
 const focusRing = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
@@ -27,9 +28,9 @@ function Options({ label, icon, choices }: { label: string; icon: string; choice
       <Icon name={icon} className="size-3.5" />
     </Menu.Trigger>
     <Menu.Portal><Menu.Content {...scope} side="bottom" align="end" sideOffset={3}
-      className="z-50 min-w-36 rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md">
+      className="z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-36 max-w-72 overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md">
       {choices.map(c => <Menu.Item key={c.label} disabled={c.disabled} onSelect={c.run}
-        className="cursor-default rounded px-2 py-1.5 text-xs pointer-coarse:flex max-md:flex pointer-coarse:min-h-10 max-md:min-h-10 pointer-coarse:items-center max-md:items-center outline-none data-[highlighted]:bg-accent data-[disabled]:opacity-40">{c.label}</Menu.Item>)}
+        className="cursor-default break-words rounded px-2 py-1.5 text-xs pointer-coarse:flex max-md:flex pointer-coarse:min-h-10 max-md:min-h-10 pointer-coarse:items-center max-md:items-center outline-none data-[highlighted]:bg-accent data-[disabled]:opacity-40">{c.label}</Menu.Item>)}
     </Menu.Content></Menu.Portal>
   </Menu.Root>;
 }
@@ -283,7 +284,7 @@ function ArchivedThreads({ now }: { now: number }) {
   </ul>;
 }
 
-type Layout = { appearances: Record<string, ProjectAppearance>; placements: Placements; pins: string[]; snoozes: Record<string, number>; workFolders: WorkFolder[] };
+type Layout = z.infer<typeof contract.layout.output>;
 function useLayout() {
   const rpc = useRpc<typeof contract>();
   const [layout, setLayout] = useState<Layout | null>(null);
@@ -500,6 +501,72 @@ function workspaceKey(project: string, parent: string | null, environment: strin
     : ["workspace", project, parent, environment]);
 }
 
+function ProjectTabs({ tabs, active, attention, select, dragged, assign, save, remove }: {
+  tabs: Layout["projectGroups"]; active: string; attention: Set<string | undefined>;
+  select: (id: string) => void; dragged: string | null; assign: (project: string, group: string) => void;
+  save: (name: string, id?: string) => Promise<void>; remove: (id: string) => void;
+}) {
+  const [editing, setEditing] = useState<{ name: string; id?: string } | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const current = tabs.find(tab => tab.id === active);
+  const choices = [{ id: "", name: "All" }, ...tabs];
+  const compact = tabs.length > 3 || tabs.some(t => t.name.length > 12);
+  if (current && removing === current.id) return <div className="mx-3 my-2 text-xs">
+    <p className="break-words">Remove {current.name}? Its projects will stay in All.</p>
+    <div className="mt-1 flex justify-end gap-1">
+      <button type="button" className={"min-h-8 rounded px-2 hover:bg-accent " + focusRing} onClick={() => setRemoving(null)}>Cancel</button>
+      <button type="button" className={"min-h-8 rounded px-2 hover:bg-accent " + focusRing} onClick={() => {
+        setRemoving(null);
+        remove(current.id);
+      }}>Remove group</button>
+    </div>
+  </div>;
+  return <div className="mx-3 my-2 flex shrink-0 items-center gap-1">
+    {editing ? <NameEditor name={editing.name} label="Project group name" maxLength={40}
+      title={editing.id ? "Rename project group" : "New project group"}
+      onSave={name => save(name, editing.id)} onDone={() => setEditing(null)} /> : <>
+      {compact ? <select aria-label="Project group" value={active} onChange={e => select(e.target.value)}
+        className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs">
+        {choices.map(t => <option key={t.id} value={t.id}>{t.name}{t.id && attention.has(t.id) ? " (needs you)" : ""}</option>)}
+      </select> : <div role="group" aria-label="Project groups" className="flex min-w-0 flex-1 rounded-lg bg-muted p-0.5">
+        {choices.map(tab => {
+          const alert = tab.id && attention.has(tab.id);
+          const label = tab.name + (alert ? " (needs you)" : "");
+          return <button key={tab.id} type="button" aria-pressed={active === tab.id} aria-label={label} title={label}
+            onClick={() => select(tab.id)}
+            onDragOver={e => {
+              if (!dragged || !tab.id) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              setOver(tab.id);
+            }}
+            onDragLeave={() => setOver(null)}
+            onDrop={e => {
+              setOver(null);
+              if (!dragged || !tab.id) return;
+              e.preventDefault();
+              assign(dragged, tab.id);
+            }}
+            className={"flex min-h-7 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1 text-xs font-medium pointer-coarse:min-h-10 max-md:min-h-10 " +
+              (active === tab.id ? "bg-background text-foreground shadow-sm " : "text-muted-foreground hover:text-foreground ") +
+              (dragged && over === tab.id ? "ring-1 ring-inset ring-ring " : "") + focusRing}>
+            <span className="truncate">{tab.name}</span>
+            {alert && <Icon name="CircleAlert" className="size-3 shrink-0 text-warning-text" />}
+          </button>;
+        })}
+      </div>}
+      <Options label="Project group options" icon="MoreHorizontal" choices={[
+        { label: "New project group…", run: () => setEditing({ name: "" }) },
+        ...(current ? [
+          { label: "Rename project group…", run: () => setEditing(current) },
+          { label: "Remove project group…", run: () => setRemoving(current.id) },
+        ] : []),
+      ]} />
+    </>}
+  </div>;
+}
+
 function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -541,14 +608,27 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
     try { localStorage.setItem("project-sidebar.collapsed", JSON.stringify([...folded])); } catch { /* Storage can be disabled. */ }
   }, [folded]);
   const toggle = (id: string) => updateFold(next => { if (next.has(id)) next.delete(id); else next.add(id); });
-  const { groups, asleep, folder, workFolder } = useMemo(() => groupProjects(projects, threads, layout?.pins ?? [],
+  const { groups: allGroups, asleep, folder, workFolder } = useMemo(() => groupProjects(projects, threads, layout?.pins ?? [],
     layout?.snoozes ?? {}, Date.now(), layout?.placements, layout?.workFolders), [projects, threads, layout]);
   const byId = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
   const names = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects]);
-  const visibleThreads = groups.flatMap(group => group.rows);
+  const [selected, select] = useState(() => {
+    try { return localStorage.getItem("project-sidebar.group") ?? ""; } catch { return ""; }
+  });
+  const view = projectView(allGroups, layout?.projectGroups ?? [], selected);
+  const groups = view.groups;
+  useEffect(() => {
+    try { localStorage.setItem("project-sidebar.group", selected); } catch { /* Storage can be disabled. */ }
+  }, [selected]);
+  function assign(projectId: string, groupId: string | null) {
+    endDrag();
+    void write(rpc.call("assignProject", { projectId, groupId }));
+  }
+  const visibleThreads = allGroups.flatMap(group => group.rows);
   const projectName = (t: PluginSidebarThread) => names.get(folder(t)) ?? "";
-  const waiting = groups.flatMap(group => group.waiting);
+  const waiting = allGroups.flatMap(group => group.waiting);
   function jump(thread: PluginSidebarThread) {
+    select(view.reveal(folder(thread)));
     updateFold(next => {
       const project = folder(thread);
       next.delete(project);
@@ -695,12 +775,18 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
       {!!waiting.length && <ThreadPicker waiting rows={waiting} project={projectName} jump={jump} next={nextWaiting} now={now} />}
       <ThreadPicker waiting={false} rows={visibleThreads} project={projectName} jump={jump} next={nextWaiting} now={now} />
     </div>
+    <ProjectTabs tabs={layout.projectGroups} active={view.active} attention={view.attention}
+      select={select} dragged={dragged} assign={assign}
+      save={async (name, id) => {
+        const saved = await rpc.call("saveProjectGroup", { name, id });
+        await refresh();
+        select(saved);
+      }}
+      remove={id => void write(rpc.call("removeProjectGroup", { id }), () => select(""))} />
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
-      <div className="flex min-h-9 items-center gap-2 px-2 text-xs font-medium text-muted-foreground">
-        <Icon name="LayoutList" className="size-4" /> Projects
-      </div>
       {!groups.length && <p role="status" className="px-2 py-4 text-xs leading-relaxed text-muted-foreground">
-        {asleep.length ? "All threads are snoozed." : "Start a thread to see its project here."}
+        {view.active ? "No projects to show. In All, open a project’s menu to move it here." :
+          asleep.length ? "All threads are snoozed." : "Start a thread to see its project here."}
       </p>}
       {groups.map((g, index) => {
         function badge(roots: PluginSidebarThread[]) {
@@ -759,6 +845,10 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
           });
         }
         const choices = [
+          ...layout.projectGroups.filter(tab => tab.id !== view.groupOf(g.id)).map(tab => ({
+            label: "Move to “" + tab.name + "”", run: () => assign(g.id, tab.id),
+          })),
+          ...(view.groupOf(g.id) ? [{ label: "Remove from project group", run: () => assign(g.id, null) }] : []),
           { label: "Project appearance…", run: () => setAppearanceProject(g.id) },
           { label: "Rename project", run: () => setEditingProject(g.id) },
           { label: "New thread group…", run: () => {
@@ -777,7 +867,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
           <div data-project-controls="" data-project-drop={g.id} className={"group/ps-row relative flex min-h-9 items-center rounded-md px-0.5 pointer-coarse:min-h-11 max-md:min-h-11 " +
             (threadDrop?.kind === "project" && threadDrop.id === g.id ? "ring-1 ring-inset ring-ring" : "")}
             onDragOver={e => {
-              if (!dragged || dragged === g.id || !g.pinned) return;
+              if (!dragged || !layout.pins.includes(dragged) || dragged === g.id || !g.pinned) return;
               e.preventDefault();
               e.dataTransfer.dropEffect = "move";
               const rect = e.currentTarget.getBoundingClientRect();
@@ -786,7 +876,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
             }}
             onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTarget(null); }}
             onDrop={e => {
-              if (!dragged || !g.pinned || dragged === g.id) return;
+              if (!dragged || !layout.pins.includes(dragged) || !g.pinned || dragged === g.id) return;
               e.preventDefault();
               const rect = e.currentTarget.getBoundingClientRect();
               const side = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
@@ -800,9 +890,8 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
               setEditingProject(current => current === g.id ? null : current);
               requestAnimationFrame(() => sidebar.current?.querySelector<HTMLButtonElement>(`[data-project-drop="${CSS.escape(g.id)}"] > button`)?.focus({ preventScroll: true }));
             }} /> : <>
-            <button type="button" draggable={g.pinned} title={g.pinned ? "Drag to reorder pinned projects" : undefined}
+            <button type="button" draggable={g.pinned || !!layout.projectGroups.length} title={g.pinned ? "Drag to reorder pinned projects" : undefined}
               onDragStart={e => {
-                if (!g.pinned) return;
                 e.dataTransfer.setData("text/plain", g.name);
                 e.dataTransfer.effectAllowed = "move";
                 setDragged(g.id);
@@ -876,7 +965,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
           </Branch>}
         </section>;
       })}
-      {movingThread && projects.filter(p => !groups.some(g => p.id === g.id)).map(p =>
+      {movingThread && projects.filter(p => view.includes(p.id) && !groups.some(g => p.id === g.id)).map(p =>
         <div key={p.id} data-project-drop={p.id} className={"rounded px-2 py-1.5 text-xs text-muted-foreground " +
           (threadDrop?.id === p.id ? "ring-1 ring-inset ring-ring" : "")}>{p.name}</div>)}
     </div>

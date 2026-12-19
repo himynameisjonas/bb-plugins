@@ -3,7 +3,7 @@ import test from "node:test";
 import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import plugin, { contract } from "./server.ts";
 import type { z } from "zod";
-import { waitingUnder, groupProjects, localDateTime, presets, workspaceRows } from "./model.ts";
+import { projectView, waitingUnder, groupProjects, localDateTime, presets, workspaceRows } from "./model.ts";
 
 const projects = [{ id: "alpha", name: "Alpha" }, { id: "beta", name: "Beta" }];
 const thread = { id: "one", projectId: "beta", createdAt: 1, parentThreadId: null, status: "idle" as const,
@@ -103,7 +103,7 @@ test("BB lifecycle events wake parked work while idle preserves a snooze; stale 
   }
   for (const id of ["alpha", "beta"]) await harness.callRpc("pin", { id, pinned: true });
   await harness.callRpc("move", { id: "beta", direction: "up" });
-  assert.deepEqual(await harness.callRpc("layout"), { appearances: {}, pins: ["beta", "alpha"], snoozes: {}, placements: {}, workFolders: [] });
+  assert.deepEqual(await harness.callRpc("layout"), { projectGroups: defaultGroups, appearances: {}, pins: ["beta", "alpha"], snoozes: {}, placements: {}, workFolders: [] });
 });
 
 test("manual wake and expiry mark the snoozed thread unread without new messages", async t => {
@@ -121,12 +121,12 @@ test("manual wake and expiry mark the snoozed thread unread without new messages
     harness.callRpc("wake", { id: "one", until: 200 }),
     harness.callRpc("wake", { id: "one", until: 200 }),
   ]);
-  assert.deepEqual(await harness.callRpc("layout"), { appearances: {}, pins: [], snoozes: {}, placements: {}, workFolders: [] });
+  assert.deepEqual(await harness.callRpc("layout"), { projectGroups: defaultGroups, appearances: {}, pins: [], snoozes: {}, placements: {}, workFolders: [] });
   assert.deepEqual(markUnreadCalls(), [[{ threadId: "one" }]]);
 
   await harness.callRpc("snooze", { id: "one", until: 300 });
   t.mock.timers.setTime(300);
-  assert.deepEqual(await harness.callRpc("layout"), { appearances: {}, pins: [], snoozes: {}, placements: {}, workFolders: [] });
+  assert.deepEqual(await harness.callRpc("layout"), { projectGroups: defaultGroups, appearances: {}, pins: [], snoozes: {}, placements: {}, workFolders: [] });
   assert.deepEqual(markUnreadCalls(), [[{ threadId: "one" }], [{ threadId: "one" }]]);
 });
 
@@ -488,4 +488,45 @@ test("shared headings skip names that repeat the project and prefer a distinct b
   assert.equal(label(" Example ", "EXAMPLE", false), "Shared workspace");
   assert.equal(label("example", "mergify/dry-run"), "mergify/dry-run");
   assert.equal(label("CI changes", "mergify/dry-run"), "CI changes");
+});
+
+const defaultGroups = [{ id: "work", name: "Work", projectIds: [] }, { id: "private", name: "Private", projectIds: [] }];
+
+test("project groups preserve pins and threads across assignment, rename and removal", async t => {
+  const { bb, harness } = createFakePluginHost({ sdk: { projects: { sidebarBootstrap: async () => bootstrap([thread]) } } });
+  t.after(() => harness.dispose());
+  plugin(bb);
+  const call = harness.callRpc.bind(harness);
+  const layout = async () => await call("layout") as z.infer<typeof contract.layout.output>;
+  await call("pin", { id: "beta", pinned: true });
+  const initial = await layout();
+  assert.deepEqual(initial.projectGroups, defaultGroups);
+  const assign = (groupId: string | null) => call("assignProject", { projectId: "beta", groupId });
+  await assign("work");
+  assert.deepEqual((await layout()).projectGroups[0].projectIds, ["beta"]);
+  await assign(null);
+  assert.deepEqual(await layout(), initial);
+  await assign("private");
+  const id = await call("saveProjectGroup", { name: "Weekend" });
+  await assign(id as string);
+  await call("saveProjectGroup", { id, name: "Hobbies" });
+  assert.deepEqual((await layout()).projectGroups, [...defaultGroups, { id, name: "Hobbies", projectIds: ["beta"] }]);
+  await assert.rejects(call("saveProjectGroup", { name: "work" }), /different/);
+  await assert.rejects(call("saveProjectGroup", { id, name: "All" }), /different/);
+  await assert.rejects(call("assignProject", { projectId: "gone", groupId: "work" }), /available/);
+  await call("removeProjectGroup", { id });
+  await assert.rejects(assign(id as string), /no longer exists/);
+  assert.deepEqual(await layout(), initial);
+});
+
+test("project tabs keep list order, reveal hidden blockers and fall back to All", () => {
+  const rows = ["beta", "other", "alpha", "new"].map(id => ({ id, waiting: id === "other" ? [thread] : [] }));
+  const tabs = [{ id: "work", projectIds: ["alpha", "beta"] }, { id: "private", projectIds: ["other"] }];
+  const view = projectView(rows, tabs, "work");
+  assert.deepEqual(view.groups.map(p => p.id), ["beta", "alpha"]);
+  assert.equal(view.attention.has("private"), true);
+  assert.equal(view.reveal("other"), "private");
+  assert.equal(view.reveal("new"), "");
+  assert.equal(projectView(rows, tabs, "").reveal("other"), "");
+  assert.deepEqual(projectView(rows, tabs, "removed").groups, rows);
 });

@@ -251,3 +251,17 @@ export type ProjectAppearance = {
   color: typeof projectColors[number] | null;
   icon: typeof projectIcons[number] | null;
 };
+
+export function projectView<T extends { id: string; waiting: readonly unknown[] }>(
+  projects: T[], tabs: { id: string; projectIds: string[] }[], selected: string,
+) {
+  const membership = new Map(tabs.flatMap(tab => tab.projectIds.map(id => [id, tab.id] as const)));
+  const active = tabs.some(tab => tab.id === selected) ? selected : "";
+  const includes = (id: string) => !active || membership.get(id) === active;
+  const attention = new Set(projects.filter(p => p.waiting.length).map(p => membership.get(p.id)));
+  return {
+    active, includes, attention, groups: projects.filter(p => includes(p.id)),
+    reveal: (id: string) => active && (membership.get(id) ?? ""),
+    groupOf: (id: string) => membership.get(id),
+  };
+}

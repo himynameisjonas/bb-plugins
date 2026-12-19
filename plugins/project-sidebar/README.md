@@ -4,6 +4,14 @@ Project Sidebar groups visible threads by project. Pin a project to keep it in t
 
 <img src="screenshots/threads.png" width="344" alt="Project Sidebar with nested threads, a shared workspace, an attention badge and snooze controls">
 
+## Project tabs
+
+**All** shows the full list, including unassigned projects. Drag a project name onto **Work** or **Private**, or open its menu and choose **Move to** followed by the group name. Each project belongs to at most one group. **Remove from project group** leaves it in All. Pinned projects keep their relative order.
+
+Use the menu beside the tabs to create a group, or select a group to rename or remove it. Removing a group keeps its projects and threads. Long names or more than three groups switch the tabs to a dropdown. The server stores groups and assignments. Each device remembers its selected tab.
+
+Search and the **Threads** attention count cover all groups. Opening a result from another group switches to that group, or to All for an unassigned project. An amber icon marks groups that need you.
+
 ## Organize projects and threads
 
 Choose **Rename project** from its header menu to edit the BB project name. Press Enter to save or Escape to cancel. Use **Pin project** in the same menu, then drag the project name above or below another pinned project to reorder it. Move up and Move down are also available in the header menu. The remaining projects sort by name. Threads start newest first. Drag a thread title to the top or bottom edge of another row to place it before or after that thread. Drop on the middle of the row to nest it. Drop on a project name to move the whole family to its top level. Empty projects appear as destinations while dragging. These gestures work across projects. Right-click a thread for Move up and Move down. The plus on each header opens a new thread in that project. BB’s New thread picker includes empty projects.
