@@ -3,21 +3,21 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { toast } from "sonner";
 import {
-  definePluginApp, experimental_NewThreadComposer as NewThreadComposer, experimental_THREAD_ACTION_GROUPS, experimental_Icon as Icon, experimental_ThreadActionsContextMenu as ThreadMenu,
+  definePluginApp, experimental_THREAD_ACTION_GROUPS, experimental_Icon as Icon, experimental_ThreadActionsContextMenu as ThreadMenu,
   experimental_useThreadActions as useThreadActions, experimental_ThreadStatusGlyph as StatusGlyph, experimental_useSidebarThreads as useThreads,
-  useBbNavigate, useSdk, useSettings, useSidebarThreadShortcut, useRealtime, useRealtimeConnectionState, useRpc, type PluginSidebarThread, type PluginThreadListProps, type PluginNavPanelProps, type PluginThreadActionTarget, type PluginThreadActionsInlineItem,
+  useBbNavigate, useSdk, useSettings, useSidebarThreadShortcut, useRealtime, useRealtimeConnectionState, useRpc, type PluginSidebarThread, type PluginThreadListProps, type PluginThreadActionTarget, type PluginThreadActionsInlineItem,
 } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
 import type { contract } from "./server";
 import { experimental_useRpcKeyedQuery as useKeyedQuery } from "@get-bb/plugin-sdk/app";
 import { messageTimesContract } from "./message-times";
-import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, threadsUnder, workingFamilies, workspaceRows, wouldCycle, type Drop, projectView, type WorkFolder } from "./model";
+import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, threadsUnder, workingFamilies, workspaceRows, wouldCycle, type Drop, projectView, threadGroups, type ThreadGroup } from "./model";
 import { usePortalScopeProps } from "./lib/portal-scope";
 
 const focusRing = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
 const smallButton = "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active disabled:opacity-40 pointer-coarse:size-10 max-md:size-10 " + focusRing;
 const rowActions = "flex w-0 shrink-0 items-center gap-0.5 overflow-hidden opacity-0 pointer-events-none group-has-[:focus-visible]/ps-row:w-auto group-has-[:focus-visible]/ps-row:opacity-100 group-has-[:focus-visible]/ps-row:pointer-events-auto group-hover/ps-row:w-auto group-hover/ps-row:opacity-100 group-hover/ps-row:pointer-events-auto focus-within:w-auto focus-within:opacity-100 focus-within:pointer-events-auto has-[[data-state=open]]:w-auto has-[[data-state=open]]:opacity-100 has-[[data-state=open]]:pointer-events-auto";
-type WorkspaceSource = { projectId: string; environmentId: string; sourceFolderId: string | null };
+type WorkspaceSource = { projectId: string; environmentId: string; sourceGroupId: string | null };
 type DraggedItem = { kind: "thread"; id: string } | { kind: "workspace"; source: WorkspaceSource };
 type Choice = { label: string; run: () => void; disabled?: boolean };
 
@@ -334,29 +334,6 @@ function useLayout() {
   return { layout, rpc, write, refresh, error };
 }
 
-const folderComposePath = "new-folder-thread";
-
-function FolderCompose({ subPath }: PluginNavPanelProps) {
-  const { layout, rpc, error, refresh } = useLayout();
-  const nav = useBbNavigate();
-  const folder = layout?.workFolders.find(folder => folder.id === subPath);
-  if (!layout) return error
-    ? <button type="button" className="m-4 text-sm" onClick={refresh}>Couldn’t load the thread group. Retry</button>
-    : <p role="status" className="m-4 text-sm text-muted-foreground">Loading thread group…</p>;
-  if (!folder) return <p className="m-4 text-sm text-muted-foreground">Open a thread group in the sidebar to start a thread there.</p>;
-  return <div className="flex h-full min-h-0 flex-col overflow-auto">
-    <h1 className="mx-auto mt-auto w-full max-w-3xl px-4 pb-4 text-lg font-semibold">New thread in {folder.name}</h1>
-    <div className="mx-auto w-full max-w-3xl px-4 pb-4">
-      <NewThreadComposer key={folder.id} layout="document" defaultProjectId={folder.projectId}
-        draftKey={"project-sidebar.folder." + folder.id} focusRequest={1} onSubmit={async request => {
-          const result = await rpc.call("createFolderThread", { folderId: folder.id, request });
-          if (!result.filed) toast.error("Thread created. It appears in the project list because it couldn’t be filed.");
-          nav.toThread(result.threadId);
-        }} />
-    </div>
-  </div>;
-}
-
 const customSnooze = "Choose date and time…";
 
 function SnoozePicker({ title, close, submit }: { title: string; close: () => void; submit: (until: number) => void }) {
@@ -398,7 +375,7 @@ function SnoozePicker({ title, close, submit }: { title: string; close: () => vo
 function ThreadRow({ thread: t, active, depth, disclosure, attention, projectName, until, snooze, wake, moves, working, indicator, now, filing }: {
   thread: PluginSidebarThread; active: boolean; depth: number; disclosure: ReactNode; attention?: ReactNode; now: number;
   projectName?: string; until?: number; moves: Choice[]; working: boolean; indicator?: Drop["kind"];
-  filing?: { folders: WorkFolder[]; currentId?: string; move: (folderId: string | null) => void };
+  filing?: { groups: ThreadGroup[]; currentId?: string; move: (groupId: string | null) => void };
   snooze: (id: string, until: number) => void; wake: (id: string, until: number) => void;
 }) {
   const shortcut = useSidebarThreadShortcut(t.id);
@@ -410,8 +387,8 @@ function ThreadRow({ thread: t, active, depth, disclosure, attention, projectNam
     action: { label: choice.label, icon: choice.label === "Move up" ? "ArrowUp" : choice.label === "Move down" ? "ArrowDown" : "LayoutList", run: choice.run, disabled: choice.disabled },
   }));
   if (filing) {
-    const items = filing.folders.filter(folder => folder.id !== filing.currentId)
-      .map(folder => ({ id: folder.id, label: folder.name }));
+    const items = filing.groups.filter(group => group.id !== filing.currentId)
+      .map(group => ({ id: group.id, label: group.name }));
     if (filing.currentId) items.push({ id: "unfiled", label: "Remove from group" });
     if (items.length) inline.push({
       key: "file-thread", group: experimental_THREAD_ACTION_GROUPS.organize,
@@ -511,12 +488,12 @@ function useSharedGitCheckouts(threads: readonly PluginSidebarThread[]) {
   return gitIds;
 }
 
-function folderKey(id: string) {
-  return JSON.stringify(["work-folder", id]);
+function groupKey(id: string) {
+  return JSON.stringify(["thread-group", id]);
 }
 
-function workspaceKey(project: string, parent: string | null, environment: string, folderId?: string) {
-  return JSON.stringify(folderId ? ["workspace", project, parent, environment, folderId]
+function workspaceKey(project: string, parent: string | null, environment: string, groupId?: string) {
+  return JSON.stringify(groupId ? ["workspace", project, parent, environment, groupId]
     : ["workspace", project, parent, environment]);
 }
 
@@ -567,7 +544,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
     window.addEventListener("focus", tick);
     return () => { window.clearInterval(timer); window.removeEventListener("focus", tick); };
   }, []);
-  const { threads, projects, status } = useThreads();
+  const { threads, projects, sections, status } = useThreads();
   const gitCheckouts = useSharedGitCheckouts(threads);
   const working = useMemo(() => workingFamilies(threads.filter(t => !t.isArchived && !t.isHidden),
     t => agentWorking(t.status, t.activity.backgroundAgents)), [threads]);
@@ -584,7 +561,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
   const [threadDrop, setThreadDrop] = useState<Drop | null>(null);
   const [appearanceProject, setAppearanceProject] = useState<string | null>(null);
   const [editingProject, setEditingProject] = useState<string | null>(null);
-  const [editingFolder, setEditingFolder] = useState<{ projectId: string; folder?: WorkFolder } | null>(null);
+  const [editingGroup, setEditingGroup] = useState<{ projectId: string; group?: ThreadGroup } | null>(null);
   const [drawer, setDrawer] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [folded, setFolded] = useState<Set<string>>(() => {
@@ -600,14 +577,15 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
     try { localStorage.setItem("project-sidebar.collapsed", JSON.stringify([...folded])); } catch { /* Storage can be disabled. */ }
   }, [folded]);
   const toggle = (id: string) => updateFold(next => { if (next.has(id)) next.delete(id); else next.add(id); });
+  const allThreadGroups = useMemo(() => threadGroups(sections, layout?.groupHomes ?? {}), [sections, layout]);
   const grouped = useMemo(() => groupProjects(projects, threads, layout?.pins ?? [],
-    layout?.snoozes ?? {}, Date.now(), layout?.placements, layout?.workFolders), [projects, threads, layout]);
+    layout?.snoozes ?? {}, Date.now(), layout?.placements, allThreadGroups), [projects, threads, layout, allThreadGroups]);
   const byId = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
   const names = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects]);
   const [selected, select] = useState(() => {
     try { return localStorage.getItem("project-sidebar.group") ?? ""; } catch { return ""; }
   });
-  const { groups: allGroups, asleep, folder, workFolder, rootOf } = grouped;
+  const { groups: allGroups, asleep, folder, groupFor, rootOf } = grouped;
   const personalId = projects.find(p => p.isPersonal)?.id;
   const view = useMemo(() => projectView(grouped, layout?.projectGroups ?? [], selected, personalId, layout?.personalThreads),
     [grouped, layout, selected, personalId]);
@@ -634,8 +612,8 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
     updateFold(next => {
       const project = folder(thread);
       next.delete(project);
-      const folderId = workFolder(thread)?.id;
-      if (folderId) next.delete(folderKey(folderId));
+      const groupId = groupFor(thread)?.id;
+      if (groupId) next.delete(groupKey(groupId));
       const seen = new Set<string>();
       let row: PluginSidebarThread | undefined = thread;
       while (row && !seen.has(row.id)) {
@@ -643,7 +621,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
         const env = row.environment?.id;
         if (env) {
           next.delete(workspaceKey(project, row.parentThreadId, env));
-          next.delete(workspaceKey(project, null, env, folderId));
+          next.delete(workspaceKey(project, null, env, groupId));
         }
         if (row.parentThreadId) next.delete(row.parentThreadId);
         row = row.parentThreadId ? byId.get(row.parentThreadId) : undefined;
@@ -685,47 +663,47 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
       const target = byId.get(drop.id);
       updateFold(next => {
         if (drop.kind === "project") next.delete(drop.id);
-        else if (drop.kind === "workFolder") {
-          const destination = layout?.workFolders.find(folder => folder.id === drop.id);
+        else if (drop.kind === "group") {
+          const destination = allThreadGroups.find(group => group.id === drop.id);
           if (destination) next.delete(destination.projectId);
-          next.delete(folderKey(drop.id));
+          next.delete(groupKey(drop.id));
         } else if (target) {
           next.delete(folder(target));
-          const destination = workFolder(target);
-          if (destination) next.delete(folderKey(destination.id));
+          const destination = groupFor(target);
+          if (destination) next.delete(groupKey(destination.id));
           if (drop.kind === "inside") next.delete(target.id);
         }
       });
     });
   }
-  function moveWorkspace(source: WorkspaceSource, destinationFolderId: string | null) {
-    void write(rpc.call("moveWorkspace", { ...source, destinationFolderId }), () => {
+  function moveWorkspace(source: WorkspaceSource, destinationGroupId: string | null) {
+    void write(rpc.call("moveWorkspace", { ...source, destinationGroupId }), () => {
       updateFold(next => {
-        const from = workspaceKey(source.projectId, null, source.environmentId, source.sourceFolderId ?? undefined);
-        const to = workspaceKey(source.projectId, null, source.environmentId, destinationFolderId ?? undefined);
+        const from = workspaceKey(source.projectId, null, source.environmentId, source.sourceGroupId ?? undefined);
+        const to = workspaceKey(source.projectId, null, source.environmentId, destinationGroupId ?? undefined);
         if (next.delete(from)) next.add(to);
         next.delete(source.projectId);
-        if (destinationFolderId) next.delete(folderKey(destinationFolderId));
+        if (destinationGroupId) next.delete(groupKey(destinationGroupId));
       });
     });
   }
   function resolveDrop(e: DragEvent): Drop | null {
     if (!moving || !(e.target instanceof Element)) return null;
-    const row = e.target.closest<HTMLElement>("[data-thread-drop], [data-project-drop], [data-work-folder-drop]");
+    const row = e.target.closest<HTMLElement>("[data-thread-drop], [data-project-drop], [data-group-drop]");
     if (!row) return null;
     if (moving.kind === "workspace") {
-      const { projectId, sourceFolderId } = moving.source;
-      if (row.dataset.projectDrop === projectId && sourceFolderId) return { kind: "project", id: projectId };
-      const destination = layout?.workFolders.find(folder => folder.id === row.dataset.workFolderDrop);
-      return destination && destination.projectId === projectId && destination.id !== sourceFolderId
-        ? { kind: "workFolder", id: destination.id } : null;
+      const { projectId, sourceGroupId } = moving.source;
+      if (row.dataset.projectDrop === projectId && sourceGroupId) return { kind: "project", id: projectId };
+      const destination = allThreadGroups.find(group => group.id === row.dataset.groupDrop);
+      return destination && destination.projectId === projectId && destination.id !== sourceGroupId
+        ? { kind: "group", id: destination.id } : null;
     }
     if (row.dataset.projectDrop) return { kind: "project", id: row.dataset.projectDrop };
-    if (row.dataset.workFolderDrop) {
+    if (row.dataset.groupDrop) {
       const thread = byId.get(moving.id);
-      const destination = layout?.workFolders.find(folder => folder.id === row.dataset.workFolderDrop);
+      const destination = allThreadGroups.find(group => group.id === row.dataset.groupDrop);
       return thread && destination && !thread.parentThreadId && folder(thread) === destination.projectId
-        && workFolder(thread)?.id !== destination.id ? { kind: "workFolder", id: destination.id } : null;
+        && groupFor(thread)?.id !== destination.id ? { kind: "group", id: destination.id } : null;
     }
     const target = byId.get(row.dataset.threadDrop ?? "");
     if (!target || target.id === moving.id) return null;
@@ -773,7 +751,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
       const drop = resolveDrop(e);
       if (drop) {
         if (moving.kind === "thread") moveThread(moving.id, drop);
-        else moveWorkspace(moving.source, drop.kind === "workFolder" ? drop.id : null);
+        else moveWorkspace(moving.source, drop.kind === "group" ? drop.id : null);
       }
       setMoving(null);
       setThreadDrop(null);
@@ -793,11 +771,11 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
       </p>}
       {groups.map((g, index) => {
         const projectCollapsed = folded.has(g.id);
-        const projectFolders = g.id === personalId ? layout.workFolders.filter(f => f.projectId === g.id) : g.folderGroups;
+        const projectGroups = g.id === personalId ? allThreadGroups.filter(group => group.projectId === g.id) : g.folderGroups;
         function badge(roots: PluginSidebarThread[]) {
           return <AttentionBadge rows={waitingUnder(roots, g.children)} jump={jump} />;
         }
-        function drawSiblings(siblings: PluginSidebarThread[], parent: PluginSidebarThread | null, depth: number, folderId?: string): ReactNode {
+        function drawSiblings(siblings: PluginSidebarThread[], parent: PluginSidebarThread | null, depth: number, groupId?: string): ReactNode {
           const rows = workspaceRows(siblings, gitCheckouts, parent?.environment?.id, g.name);
           function drawThread(t: PluginSidebarThread, level: number, above?: PluginSidebarThread, below?: PluginSidebarThread) {
             const children = g.children.get(t.id) ?? [];
@@ -806,8 +784,8 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
               { label: "Move down", disabled: !below, run: () => below && moveThread(t.id, { kind: "after", id: below.id }) },
             ];
             const filing = !t.parentThreadId ? {
-              folders: projectFolders, currentId: folderId,
-              move: (id: string | null) => moveThread(t.id, id ? { kind: "workFolder", id } : { kind: "project", id: g.id }),
+              groups: projectGroups, currentId: groupId,
+              move: (id: string | null) => moveThread(t.id, id ? { kind: "group", id } : { kind: "project", id: g.id }),
             } : undefined;
             return <div key={t.id}>{threadRow(t, level, !!children.length, undefined, moves, filing, folded.has(t.id) && badge(children))}
               {!!children.length && !folded.has(t.id) && <Branch depth={level + 1}>{drawSiblings(children, t, level + 1)}</Branch>}</div>;
@@ -815,13 +793,13 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
           const anchors = rows.map(row => row.kind === "thread" ? row.thread : row.members[0]);
           return rows.map((row, i) => {
             if (row.kind === "thread") return drawThread(row.thread, depth, anchors[i - 1], anchors[i + 1]);
-            const key = workspaceKey(g.id, parent?.id ?? null, row.id, folderId);
+            const key = workspaceKey(g.id, parent?.id ?? null, row.id, groupId);
             const collapsed = folded.has(key);
             const count = `${row.members.length} threads`;
-            const source = { projectId: g.id, environmentId: row.id, sourceFolderId: folderId ?? null };
-            const workspaceChoices = parent ? [] : projectFolders.filter(folder => folder.id !== folderId)
-              .map(folder => ({ label: "Move to " + folder.name, run: () => moveWorkspace(source, folder.id) }));
-            if (!parent && folderId) workspaceChoices.push({ label: "Remove from group", run: () => moveWorkspace(source, null) });
+            const source = { projectId: g.id, environmentId: row.id, sourceGroupId: groupId ?? null };
+            const workspaceChoices = parent ? [] : projectGroups.filter(group => group.id !== groupId)
+              .map(group => ({ label: "Move to " + group.name, run: () => moveWorkspace(source, group.id) }));
+            if (!parent && groupId) workspaceChoices.push({ label: "Remove from group", run: () => moveWorkspace(source, null) });
             const canMove = workspaceChoices.length > 0;
             return <div key={key} data-shared-workspace={row.id}>
               <div className="group/ps-row flex items-center">
@@ -857,7 +835,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
           { label: "Rename project", run: () => setEditingProject(g.id) },
           { label: "New thread group…", run: () => {
             updateFold(next => next.delete(g.id));
-            setEditingFolder({ projectId: g.id });
+            setEditingGroup({ projectId: g.id });
           } },
           { label: g.pinned ? "Unpin project" : "Pin project", run: () => {
           void write(rpc.call("pin", { id: g.id, pinned: !g.pinned }));
@@ -925,22 +903,26 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
             </>}
           </div>
           {!projectCollapsed && <Branch depth={0}>
-            {editingFolder?.projectId === g.id && !editingFolder.folder && <div className="flex pl-5">
+            {editingGroup?.projectId === g.id && !editingGroup.group && <div className="flex pl-5">
               <NameEditor name="" label="Thread group name" title="New thread group" maxLength={100}
-                onSave={async name => { await rpc.call("createFolder", { projectId: g.id, name }); await refresh(); }}
-                onDone={() => setEditingFolder(null)} />
+                onSave={async name => {
+                  const { id } = await sdk.threadSections.create({ name });
+                  await rpc.call("placeGroup", { groupId: id, projectId: g.id });
+                  await refresh();
+                }}
+                onDone={() => setEditingGroup(null)} />
             </div>}
             {g.folderGroups.map(item => {
-              const key = folderKey(item.id);
+              const key = groupKey(item.id);
               const collapsed = folded.has(key);
-              const editing = editingFolder?.folder?.id === item.id;
+              const editing = editingGroup?.group?.id === item.id;
               return <div key={item.id}>
-                <div data-work-folder-drop={item.id}
+                <div data-group-drop={item.id}
                   className={"group/ps-row flex items-center rounded-md " +
-                    (threadDrop?.kind === "workFolder" && threadDrop.id === item.id ? "ring-1 ring-inset ring-ring" : "")}>
+                    (threadDrop?.kind === "group" && threadDrop.id === item.id ? "ring-1 ring-inset ring-ring" : "")}>
                   {editing ? <NameEditor name={item.name} label="Thread group name" title="Rename thread group" maxLength={100}
-                    onSave={async name => { await rpc.call("renameFolder", { id: item.id, name }); await refresh(); }}
-                    onDone={() => setEditingFolder(null)} /> : <>
+                    onSave={name => sdk.threadSections.update({ id: item.id, name })}
+                    onDone={() => setEditingGroup(null)} /> : <>
                     <button type="button" aria-expanded={!collapsed} onClick={() => toggle(key)} title={"Thread group · " + item.name} aria-description="Thread group" style={{ paddingLeft: 18 }}
                       className={"flex min-h-7 min-w-0 flex-1 items-center gap-1 rounded-md pr-2 text-left text-xs font-medium text-sidebar-foreground hover:bg-sidebar-accent pointer-coarse:min-h-11 max-md:min-h-11 " + focusRing}>
                       <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
@@ -953,12 +935,12 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
                       <button type="button" aria-label={"New thread in " + item.name} title="New thread" className={smallButton}
                         onClick={() => {
                           updateFold(next => next.delete(key));
-                          nav.toPluginPanel(folderComposePath, { subPath: item.id });
+                          nav.toCompose({ projectId: g.id, placement: { sectionId: item.id, pinned: false } });
                           onNavigate();
                         }}><Icon name="Plus" className="size-3.5" /></button>
                       <Options label={item.name + " thread group options"} icon="MoreHorizontal" choices={[
-                        { label: "Rename thread group…", run: () => setEditingFolder({ projectId: g.id, folder: item }) },
-                        { label: "Remove thread group", run: () => void write(rpc.call("removeFolder", { id: item.id }),
+                        { label: "Rename thread group…", run: () => setEditingGroup({ projectId: g.id, group: item }) },
+                        { label: "Remove thread group", run: () => void write(sdk.threadSections.delete({ id: item.id }),
                           () => updateFold(next => next.delete(key))) },
                       ]} />
                     </div>
@@ -998,10 +980,5 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
 }
 
 export default definePluginApp(app => {
-  const folderPanel = {
-    id: folderComposePath, path: folderComposePath, title: "New thread in group", icon: "Plus" as const,
-    component: FolderCompose, experimental_hideFromNavigation: true,
-  };
-  app.slots.navPanel(folderPanel);
   app.slots.experimental_threadList({ id: "projects", title: "Project Sidebar", description: "Stable project groups with snooze and attention counts.", component: Sidebar });
 });

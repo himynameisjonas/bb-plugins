@@ -1,6 +1,6 @@
 import type { PluginSidebarThread, PluginSidebarProject } from "@get-bb/plugin-sdk/app";
 
-type Thread = Pick<PluginSidebarThread, "id" | "projectId" | "parentThreadId" | "createdAt" | "isArchived" | "isHidden" | "hasPendingInteraction" | "status" | "queuedWork">;
+type Thread = Pick<PluginSidebarThread, "id" | "projectId" | "parentThreadId" | "createdAt" | "isArchived" | "isHidden" | "hasPendingInteraction" | "status" | "queuedWork" | "sectionId">;
 type Project = Pick<PluginSidebarProject, "id" | "name">;
 
 export function threadAge(lastMessageAt: number, now: number) {
@@ -46,16 +46,23 @@ export function workingFamilies<T extends FamilyThread>(rows: readonly T[], work
   return working;
 }
 
-export type WorkFolder = { id: string; projectId: string; name: string };
-export type Placement = { folder: string | null; project: string; parent: string | null; position: number; workFolderId?: string };
+export type ThreadGroup = { id: string; projectId: string; name: string };
+// `project` is the list that `position` belongs to: a thread group when the thread is in one, otherwise a project.
+export type Placement = { folder: string | null; project: string; parent: string | null; position: number };
 export type Placements = Record<string, Placement>;
-export type Drop = { kind: "project" | "workFolder"; id: string } | { kind: "before" | "after" | "inside"; id: string };
+export type Drop = { kind: "project" | "group" | "before" | "after" | "inside"; id: string };
 
-export function threadIndex<T extends Thread>(projects: readonly Project[], threads: readonly T[], placements: Placements, workFolders: readonly WorkFolder[] = []) {
+export function threadGroups(sections: readonly { id: string; name: string }[], homes: Record<string, string>): ThreadGroup[] {
+  return sections.filter(section => homes[section.id])
+    .map(({ id, name }) => ({ id, name, projectId: homes[id] }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+export function threadIndex<T extends Thread>(projects: readonly Project[], threads: readonly T[], placements: Placements, threadGroups: readonly ThreadGroup[] = []) {
   const live = threads.filter(t => !t.isArchived && !t.isHidden);
   const byId = new Map(live.map(t => [t.id, t]));
   const projectIds = new Set(projects.map(p => p.id));
-  const workFoldersById = new Map(workFolders.map(item => [item.id, item]));
+  const groupsById = new Map(threadGroups.filter(group => projectIds.has(group.projectId)).map(group => [group.id, group]));
   const roots = new Map<string, T>();
   function rootOf(t: T): T {
     const path = new Set<string>();
@@ -69,22 +76,21 @@ export function threadIndex<T extends Thread>(projects: readonly Project[], thre
     for (const id of path) roots.set(id, top);
     return top;
   }
+  function group(t: T) {
+    return groupsById.get(rootOf(t).sectionId ?? "");
+  }
   function folder(t: T): string {
+    const home = group(t)?.projectId;
+    if (home) return home;
     const root = rootOf(t);
     const saved = placements[root.id]?.folder;
     return saved && projectIds.has(saved) ? saved : root.projectId;
   }
   function position(t: T, parent: string | null) {
     const saved = placements[t.id];
-    return saved?.project === folder(t) && saved.parent === parent ? saved.position : -t.createdAt;
+    return saved?.parent === parent && (parent || saved.project === (group(t)?.id ?? folder(t))) ? saved.position : -t.createdAt;
   }
-  function workFolder(t: T) {
-    const project = folder(t);
-    const id = placements[rootOf(t).id]?.workFolderId;
-    const saved = id ? workFoldersById.get(id) : undefined;
-    return saved?.projectId === project ? saved : undefined;
-  }
-  return { live, byId, folder, position, workFolder, rootOf };
+  return { live, byId, folder, position, group, rootOf };
 }
 
 export function wouldCycle(id: string, parent: string | null, byId: ReadonlyMap<string, {parentThreadId: string | null}>) {
@@ -119,10 +125,10 @@ export function snoozedSubtrees(threads: readonly Thread[], snoozes: Record<stri
 }
 
 export function groupProjects<T extends Thread>(projects: readonly Project[], threads: readonly T[],
-  pins: string[], snoozes: Record<string, number>, now: number, placements: Placements = {}, workFolders: readonly WorkFolder[] = []) {
-  const index = threadIndex(projects, threads, placements, workFolders);
-  const foldersByProject = new Map<string, WorkFolder[]>();
-  for (const folder of workFolders) {
+  pins: string[], snoozes: Record<string, number>, now: number, placements: Placements = {}, threadGroups: readonly ThreadGroup[] = []) {
+  const index = threadIndex(projects, threads, placements, threadGroups);
+  const foldersByProject = new Map<string, ThreadGroup[]>();
+  for (const folder of threadGroups) {
     const items = foldersByProject.get(folder.projectId) ?? [];
     items.push(folder);
     foldersByProject.set(folder.projectId, items);
@@ -161,7 +167,7 @@ export function groupProjects<T extends Thread>(projects: readonly Project[], th
     const folderGroups = (foldersByProject.get(project.id) ?? []).map(folder => ({ ...folder, roots: [] as T[] }));
     const byFolder = new Map(folderGroups.map(folder => [folder.id, folder]));
     const unfiled = roots.filter(root => {
-      const group = byFolder.get(index.workFolder(root)?.id ?? "");
+      const group = byFolder.get(index.group(root)?.id ?? "");
       if (!group) return true;
       group.roots.push(root);
       return false;
@@ -170,7 +176,7 @@ export function groupProjects<T extends Thread>(projects: readonly Project[], th
   }).sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity)
     || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   asleep.sort((a, b) => snoozes[a.id] - snoozes[b.id] || a.id.localeCompare(b.id));
-  return { groups, asleep, rootOf: index.rootOf, folder: index.folder, workFolder: index.workFolder };
+  return { groups, asleep, rootOf: index.rootOf, folder: index.folder, groupFor: index.group };
 }
 
 type Workspace = Pick<NonNullable<PluginSidebarThread["environment"]>, "id" | "name" | "branchName" | "path" | "isWorktree">;

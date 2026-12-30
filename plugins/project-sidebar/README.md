@@ -22,14 +22,13 @@ Choose **New thread group…** from the project menu to organize related threads
 
 You can also drag a shared workspace heading onto a group in the same project, or choose a destination from the workspace heading’s menu. This moves the heading and the threads it currently shows. Drop it back on the project header or choose **Remove from group** to move the workspace back.
 
-The server stores thread groups using the original folder IDs and RPC names. Use `bb plugin rpc call project-sidebar layout` to see group IDs. The same CLI accepts `--input-file <path>` with these JSON arguments:
+Thread groups are BB thread sections, so `bb thread section list` shows their IDs and `bb thread spawn --section <id>` starts a thread in one. Group names are unique across BB. The plugin stores which project a group sits in. Groups made before this change move to sections the first time the sidebar loads. If a name is taken, the group gets its project name as a suffix.
 
-- `createFolder` takes `{ "projectId": "proj_…", "name": "Release" }`.
-- `renameFolder` takes `{ "id": "<group ID>", "name": "Launch" }`.
-- `removeFolder` takes `{ "id": "<group ID>" }`.
-- `createFolderThread` takes a `folderId` and a BB composer `request` for the group’s project.
-- `moveThread` takes `{ "id": "<thread ID>", "drop": { "kind": "workFolder", "id": "<group ID>" } }`.
-- `moveWorkspace` takes `{ "projectId": "proj_…", "environmentId": "<workspace ID>", "sourceFolderId": null, "destinationFolderId": "<group ID>" }`. Use `null` for the project’s main list.
+`bb plugin rpc call project-sidebar <method> --input-file <path>` accepts these JSON arguments:
+
+- `placeGroup` takes `{ "groupId": "sec_…", "projectId": "proj_…" }`.
+- `moveThread` takes `{ "id": "<thread ID>", "drop": { "kind": "group", "id": "sec_…" } }`.
+- `moveWorkspace` takes `{ "projectId": "proj_…", "environmentId": "<workspace ID>", "sourceGroupId": null, "destinationGroupId": "sec_…" }`. Use `null` for the project’s main list.
 
 Two or more visible sibling threads in the same BB environment share a collapsible workspace heading, including across agent providers. Shared jj workspaces, Git worktrees and Git checkouts get a heading. Threads in ordinary directories appear directly under their project. A branch icon distinguishes these headings from thread groups. The heading uses the first workspace name, branch, or directory name that differs from the project. Otherwise it reads **Shared workspace**. Hover to see the full path. A lone thread stays directly in the list. Workspace headings follow the existing project and parent hierarchy.
 
