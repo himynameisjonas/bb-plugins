@@ -11,7 +11,7 @@ import type { z } from "zod";
 import type { contract } from "./server";
 import { experimental_useRpcKeyedQuery as useKeyedQuery } from "@get-bb/plugin-sdk/app";
 import { messageTimesContract } from "./message-times";
-import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, threadsUnder, workingFamilies, workspaceRows, wouldCycle, type Drop, projectView, threadGroups, type ThreadGroup } from "./model";
+import { isEmoji, markPattern, markText, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, threadsUnder, workingFamilies, workspaceRows, wouldCycle, type Drop, projectView, threadGroups, type ThreadGroup } from "./model";
 import { usePortalScopeProps } from "./lib/portal-scope";
 
 const focusRing = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
@@ -67,7 +67,8 @@ function ProjectMark({ name, appearance = automatic, small, group }: { name: str
   return <span aria-hidden className={"flex shrink-0 items-center justify-center font-semibold " + (small ? "size-4 rounded text-[9px]" : "size-5 rounded-md text-[11px]")}
     style={{ backgroundColor: `color-mix(in srgb, ${color} 15%, transparent)`,
       color: `color-mix(in srgb, ${color} 40%, var(--foreground))` }}>
-    {appearance.letters && letterPair.test(appearance.letters) ? <span className={(small ? "text-[8px]" : "text-[9px]") + " leading-none tracking-tight"}>{appearance.letters}</span>
+    {appearance.letters && markPattern.test(appearance.letters) ? <span className={"leading-none " + (isEmoji(appearance.letters)
+      ? small ? "text-[11px]" : "text-[13px]" : small ? "text-[8px] tracking-tight" : "text-[9px] tracking-tight")}>{appearance.letters}</span>
       : icon ? <Icon name={icon} className={small ? "size-3" : "size-3.5"} /> : initial(name)}
   </span>;
 }
@@ -78,7 +79,7 @@ function AppearancePicker({ name, group, value = automatic, save, close }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = group ? "Thread group appearance" : "Project appearance";
   const [draft, setDraft] = useState(value);
-  const invalidLetters = !!draft.letters && !letterPair.test(draft.letters);
+  const invalidLetters = !!draft.letters && !markPattern.test(draft.letters);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -128,16 +129,18 @@ function AppearancePicker({ name, group, value = automatic, save, close }: {
           })}
         </div>
         <label className="mt-2 flex items-center justify-between gap-2 text-xs font-medium">
-          Two letters
-          <input type="text" value={draft.letters ?? ""} placeholder="AB" autoComplete="off" spellCheck={false}
-            aria-invalid={invalidLetters} aria-describedby={invalidLetters ? "letters-help" : undefined}
-            className={"w-14 rounded-md border border-input bg-background px-2 py-1.5 text-center text-sm " + focusRing}
+          Two letters or an emoji
+          <input type="text" value={draft.letters ?? ""} placeholder="AB 🚀" autoComplete="off" spellCheck={false}
+            aria-invalid={invalidLetters} aria-describedby="letters-help"
+            className={"w-16 rounded-md border border-input bg-background px-2 py-1.5 text-center text-sm " + focusRing}
             onChange={e => {
-              const letters = Array.from(e.target.value.normalize("NFC")).slice(0, 2).join("");
+              const letters = markText(e.target.value, draft.letters);
               setDraft({ color: draft.color, icon: null, letters: letters || undefined });
             }} />
         </label>
-        {invalidLetters && <p id="letters-help" className="mt-1 text-xs text-muted-foreground">Enter two letters or clear the field.</p>}
+        <p id="letters-help" className={"mt-1 text-xs text-muted-foreground" + (invalidLetters ? "" : " pointer-coarse:hidden")}>
+          {invalidLetters ? "Enter two letters or one emoji, or clear the field." : "On a Mac, press Control-Command-Space in the field to pick an emoji."}
+        </p>
       </fieldset>
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2 text-xs">

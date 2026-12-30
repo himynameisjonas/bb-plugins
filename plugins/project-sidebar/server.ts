@@ -1,14 +1,14 @@
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { messageTimeTag, messageTimesContract } from "./message-times.ts";
-import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, family, indexParents, workingFamilies, type FamilyThread, snoozedSubtrees, threadGroups, threadIndex, wouldCycle, type Drop, type Placement, type Placements } from "./model.ts";
+import { markPattern, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, family, indexParents, workingFamilies, type FamilyThread, snoozedSubtrees, threadGroups, threadIndex, wouldCycle, type Drop, type Placement, type Placements } from "./model.ts";
 
 const id = z.string().min(1).max(200);
 const appearance = z.object({
   color: z.enum(projectColors).nullable(),
   icon: z.enum(projectIcons).nullable(),
-  letters: z.string().regex(letterPair).optional(),
-}).refine(value => !value.letters || !value.icon, "Choose letters or an icon.");
+  letters: z.string().regex(markPattern).optional(),
+}).refine(value => !value.letters || !value.icon, "Choose letters, an emoji or an icon.");
 const timestamp = z.number().int().positive();
 const placement = z.object({ folder: id.nullable(), project: id, parent: id.nullable(), position: z.number() });
 const drop = z.object({ kind: z.enum(["project", "group", "before", "after", "inside"]), id });

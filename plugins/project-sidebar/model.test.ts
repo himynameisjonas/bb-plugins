@@ -3,7 +3,7 @@ import test from "node:test";
 import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import plugin, { contract } from "./server.ts";
 import type { z } from "zod";
-import { projectView, waitingUnder, groupProjects, localDateTime, presets, threadGroups, threadsUnder, workspaceRows, type Placements } from "./model.ts";
+import { projectView, waitingUnder, groupProjects, localDateTime, markText, presets, threadGroups, threadsUnder, workspaceRows, type Placements } from "./model.ts";
 
 const projects = [{ id: "alpha", name: "Alpha" }, { id: "beta", name: "Beta" }];
 const list = async () => projects;
@@ -542,13 +542,27 @@ test("two letters preserve case across reload and replace icons independently of
   await set("Åb");
   host = await host.harness.lifecycle.reload(plugin);
   assert.deepEqual(await mark(), { color: null, icon: null, letters: "Åb" });
-  for (const bad of ["", "A", "ABC", "A1", "😀"]) await assert.rejects(set(bad));
+  for (const bad of ["", "A", "ABC", "A1", "1", "🚀🚀", "A🚀"]) await assert.rejects(set(bad));
   await assert.rejects(set("WW", "Home"));
+  for (const emoji of ["🚀", "🛥️", "🇸🇪", "👨‍👩‍👧"]) {
+    await set(emoji);
+    assert.equal((await mark()).letters, emoji);
+  }
   await set(undefined, "Star");
   assert.deepEqual(await mark(), { color: null, icon: "Star" });
   await set("WW");
   await set();
   assert.equal(await mark(), undefined);
+});
+
+test("typing a mark keeps two letters or the newest emoji", () => {
+  assert.equal(markText("TTA", "TT"), "TT");
+  assert.equal(markText("TT👨‍👩‍👧", "TT"), "👨‍👩‍👧");
+  assert.equal(markText("🚀🛥️", "🚀"), "🛥️");
+  assert.equal(markText("🛥️🚀", "🚀"), "🛥️");
+  assert.equal(markText("🚀🚀", "🚀"), "🚀");
+  assert.equal(markText("🚀T", "🚀"), "T");
+  assert.equal(markText("", "🚀"), "");
 });
 
 test("shared headings skip names that repeat the project and prefer a distinct branch", () => {

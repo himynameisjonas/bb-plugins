@@ -259,7 +259,18 @@ export function waitingUnder<T extends Thread>(roots: T[], children: Map<string,
 
 export const projectColors = ["Violet", "Blue", "Teal", "Green", "Rose", "Orange", "Indigo", "Slate"] as const;
 export const projectIcons = ["GitBranch", "Code", "Terminal", "Globe", "Cloud", "Folder", "Bot", "Bug", "Layers", "Star", "Home"] as const;
-export const letterPair = /^\p{L}{2}$/u;
+// The v flag matches whole emoji, such as flags and families. TypeScript only allows it in a literal from ES2024.
+const emoji = new RegExp("^\\p{RGI_Emoji}$", "v");
+export const markPattern = new RegExp("^(?:\\p{L}{2}|\\p{RGI_Emoji})$", "v");
+export const isEmoji = (text: string) => emoji.test(text);
+
+// A new emoji replaces what was there, and typing after an emoji replaces the emoji.
+export function markText(typed: string, current = "") {
+  const parts = Array.from(new Intl.Segmenter().segment(typed.normalize("NFC")), part => part.segment);
+  const added = isEmoji(current) ? parts.filter(part => part !== current) : parts;
+  if (parts.length && !added.length) return current;
+  return added.filter(isEmoji).at(-1) ?? added.slice(0, 2).join("");
+}
 export type ProjectAppearance = {
   letters?: string;
   color: typeof projectColors[number] | null;
