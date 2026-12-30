@@ -74,12 +74,14 @@ function ProjectMark({ name, appearance = automatic, small, group }: { name: str
 }
 
 function AppearancePicker({ name, group, value = automatic, save, close }: {
-  name: string; group?: boolean; value?: ProjectAppearance; save: (next: ProjectAppearance) => Promise<void>; close: () => void;
+  name: string; group?: boolean; value?: ProjectAppearance; save: (next: ProjectAppearance, name: string) => Promise<void>; close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = group ? "Thread group appearance" : "Project appearance";
   const [draft, setDraft] = useState(value);
+  const [draftName, setDraftName] = useState(name);
   const invalidLetters = !!draft.letters && !markPattern.test(draft.letters);
+  const invalid = invalidLetters || !draftName.trim();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -87,11 +89,11 @@ function AppearancePicker({ name, group, value = automatic, save, close }: {
     return () => cancelAnimationFrame(frame);
   }, []);
   async function submit() {
-    if (invalidLetters || saving) return;
+    if (invalid || saving) return;
     setSaving(true);
     setError("");
     try {
-      await save(draft);
+      await save(draft, draftName.trim());
       close();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save appearance");
@@ -104,7 +106,11 @@ function AppearancePicker({ name, group, value = automatic, save, close }: {
     <form onSubmit={e => { e.preventDefault(); void submit(); }}>
       <h2 className="text-sm font-semibold">{title}</h2>
       <div className="my-3 flex items-center gap-2 rounded-md bg-sidebar-accent px-2 py-2 text-sm font-medium">
-        <ProjectMark name={name} appearance={draft} group={group} /><span className="truncate" title={name}>{name}</span>
+        <ProjectMark name={name} appearance={draft} group={group} />
+        {group ? <input type="text" value={draftName} aria-label="Thread group name" placeholder="Thread group name" maxLength={100}
+          required readOnly={saving} autoComplete="off" onChange={e => setDraftName(e.target.value)}
+          className={"min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1.5 text-sm " + focusRing} />
+          : <span className="truncate" title={name}>{name}</span>}
       </div>
       <fieldset disabled={saving}>
         <legend className="mb-1 text-xs font-medium text-muted-foreground">Color</legend>
@@ -147,7 +153,7 @@ function AppearancePicker({ name, group, value = automatic, save, close }: {
         <button type="button" disabled={saving} onClick={() => setDraft(automatic)}
           className={"mr-auto py-2 text-muted-foreground hover:text-foreground " + focusRing}>Reset to automatic</button>
         <button type="button" disabled={saving} onClick={close} className={"rounded-md px-2 py-2 hover:bg-accent " + focusRing}>Cancel</button>
-        <button type="submit" disabled={saving || invalidLetters} className={"rounded-md bg-primary px-3 py-2 text-primary-foreground disabled:opacity-50 " + focusRing}>Save</button>
+        <button type="submit" disabled={saving || invalid} className={"rounded-md bg-primary px-3 py-2 text-primary-foreground disabled:opacity-50 " + focusRing}>Save</button>
       </div>
     </form>
   </dialog>;
@@ -809,7 +815,8 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
       setThreadDrop(null);
     }}>
     {appearanceItem && <AppearancePicker name={appearanceItem.name} group={appearanceItem.group} value={layout.appearances[appearanceItem.id]}
-      close={() => setAppearanceItem(null)} save={async appearance => {
+      close={() => setAppearanceItem(null)} save={async (appearance, name) => {
+        if (name !== appearanceItem.name) await sdk.threadSections.update({ id: appearanceItem.id, name });
         await rpc.call("setAppearance", { projectId: appearanceItem.id, appearance });
         await refresh();
       }} />}
