@@ -1,53 +1,32 @@
-import { randomUUID } from "node:crypto";
-import { defineRpcContract, type BbPluginApi, type NewThreadRequest } from "@get-bb/plugin-sdk";
+import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { messageTimeTag, messageTimesContract } from "./message-times.ts";
-import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, family, indexParents, workingFamilies, type FamilyThread, snoozedSubtrees, threadIndex, wouldCycle, type Drop, type Placement, type Placements, type WorkFolder } from "./model.ts";
+import { markPattern, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, family, indexParents, workingFamilies, type FamilyThread, snoozedSubtrees, threadGroups, threadIndex, wouldCycle, type Drop, type Placement, type Placements } from "./model.ts";
 
 const id = z.string().min(1).max(200);
 const appearance = z.object({
   color: z.enum(projectColors).nullable(),
   icon: z.enum(projectIcons).nullable(),
-  letters: z.string().regex(letterPair).optional(),
-}).refine(value => !value.letters || !value.icon, "Choose letters or an icon.");
+  letters: z.string().regex(markPattern).optional(),
+}).refine(value => !value.letters || !value.icon, "Choose letters, an emoji or an icon.");
 const timestamp = z.number().int().positive();
-const placement = z.object({ folder: id.nullable(), project: id, parent: id.nullable(), position: z.number(), workFolderId: id.optional() });
-const drop = z.object({ kind: z.enum(["project", "workFolder", "before", "after", "inside"]), id });
-const folderName = z.string().trim().min(1).max(100);
+const placement = z.object({ folder: id.nullable(), project: id, parent: id.nullable(), position: z.number() });
+const drop = z.object({ kind: z.enum(["project", "group", "before", "after", "inside"]), id });
 const groupId = z.enum(["work", "private"]);
 const projectGroup = z.object({ id: groupId, name: z.string(), projectIds: z.array(id) });
-const workFolder = z.object({ id, projectId: id, name: folderName });
 const workspaceMove = z.object({
-  projectId: id, environmentId: id, sourceFolderId: id.nullable(), destinationFolderId: id.nullable(),
-});
-const folderThreadRequest = z.object({
-  projectId: id,
-  providerId: id,
-  model: z.string(),
-  reasoningLevel: z.string(),
-  permissionMode: z.enum(["auto", "accept-edits", "full"]),
-  serviceTier: z.string().optional(),
-  sessionOptions: z.record(z.string(), z.union([z.string(), z.boolean()])).optional(),
-  executionInputSources: z.record(z.string(), z.enum(["explicit", "client-preference"])),
-  environment: z.record(z.string(), z.json()),
-  input: z.array(z.record(z.string(), z.json())),
-  sendAt: timestamp.optional(),
-  pluginSubmission: z.object({ pluginId: id, data: z.json() }).optional(),
+  environmentId: id, from: id, toGroupId: id.nullable(),
 });
 export const contract = defineRpcContract({
   layout: { input: z.null(), output: z.object({
     projectGroups: z.array(projectGroup),
     personalThreads: z.record(id, groupId),
     appearances: z.record(id, appearance),
-    snoozes: z.record(id, timestamp), pins: z.array(id), placements: z.record(id, placement), workFolders: z.array(workFolder),
+    snoozes: z.record(id, timestamp), pins: z.array(id), placements: z.record(id, placement), groupHomes: z.record(id, id),
   }) },
   assignPersonalThread: { input: z.object({ threadId: id, groupId }), output: z.null() },
   assignProject: { input: z.object({ projectId: id, groupId }), output: z.null() },
-  createFolderThread: { input: z.object({ folderId: id, request: folderThreadRequest }),
-    output: z.object({ threadId: id, filed: z.boolean() }) },
-  createFolder: { input: z.object({ projectId: id, name: folderName }), output: workFolder },
-  renameFolder: { input: z.object({ id, name: folderName }), output: z.null() },
-  removeFolder: { input: z.object({ id }), output: z.null() },
+  placeGroup: { input: z.object({ groupId: id, projectId: id.nullable() }), output: z.null() },
   snooze: { input: z.object({ id, until: timestamp }), output: z.null() },
   wake: { input: z.object({ id, until: timestamp }), output: z.null() },
   setAppearance: { input: z.object({ projectId: id, appearance }), output: z.null() },
@@ -118,29 +97,63 @@ export default function plugin(bb: BbPluginApi) {
      INSERT INTO project_groups VALUES ('work', 'Work'), ('private', 'Private');
      CREATE TABLE project_membership (projectId TEXT PRIMARY KEY, groupId TEXT NOT NULL)`,
     "CREATE TABLE personal_thread_group (threadId TEXT PRIMARY KEY, groupId TEXT NOT NULL)",
+    `CREATE TABLE group_home (groupId TEXT PRIMARY KEY, projectId TEXT NOT NULL);
+     ALTER TABLE work_folders ADD COLUMN sectionId TEXT;
+     ALTER TABLE work_folders ADD COLUMN moved INTEGER NOT NULL DEFAULT 0`,
   ]);
   const changed = () => bb.realtime.publish("layout-changed", {});
   async function projectGroups() {
     const projects = await bb.sdk.projects.list({ includePersonal: true });
     const privateIds = new Set((db.prepare("SELECT projectId FROM project_membership WHERE groupId = 'private'").all() as { projectId: string }[])
       .map(row => row.projectId));
-    const work: string[] = [];
-    const personal: string[] = [];
-    for (const { id } of projects) (privateIds.has(id) ? personal : work).push(id);
     return [
-      { id: "work" as const, name: "Work", projectIds: work },
-      { id: "private" as const, name: "Private", projectIds: personal },
+      { id: "work" as const, name: "Work", projectIds: projects.map(p => p.id).filter(id => !privateIds.has(id)) },
+      { id: "private" as const, name: "Private", projectIds: [...privateIds] },
     ];
   }
   const pins = () => (db.prepare("SELECT id FROM pins ORDER BY position").all() as {id: string}[]).map(p => p.id);
   const placements = (): Placements => Object.fromEntries(
-    (db.prepare("SELECT * FROM thread_placement").all() as (Omit<Placement, "workFolderId"> & {id: string; workFolderId: string | null})[])
-      .map(({ id, workFolderId, ...placement }) => [id, { ...placement, ...(workFolderId ? { workFolderId } : {}) }]),
+    (db.prepare("SELECT id, folder, project, parent, position FROM thread_placement").all() as (Placement & { id: string })[])
+      .map(({ id, ...placement }) => [id, placement]),
   );
-  const workFolders = () => db.prepare("SELECT id, projectId, name FROM work_folders ORDER BY name, id").all() as WorkFolder[];
-  function requireUniqueFolderName(projectId: string, name: string, except = "") {
-    if (db.prepare("SELECT id FROM work_folders WHERE projectId = ? AND name = ? AND id != ?").get(projectId, name, except))
-      throw new Error("A thread group with that name already exists in this project.");
+  const groupHomes = () => Object.fromEntries(
+    (db.prepare("SELECT groupId, projectId FROM group_home").all() as { groupId: string; projectId: string }[])
+      .map(row => [row.groupId, row.projectId]));
+  function hasStatus(error: unknown, status: number) {
+    return error instanceof Error && "status" in error && error.status === status;
+  }
+  // Thread groups used to live in work_folders. That table and thread_placement.workFolderId stay as a backup.
+  async function moveOldGroups() {
+    const old = db.prepare("SELECT id, projectId, name, sectionId FROM work_folders WHERE moved = 0").all() as
+      { id: string; projectId: string; name: string; sectionId: string | null }[];
+    if (!old.length) return;
+    const names = new Map((await bb.sdk.projects.list({ includePersonal: true })).map(project => [project.id, project.name]));
+    for (const { id, projectId, name, sectionId: saved } of old) {
+      let sectionId = saved;
+      if (!sectionId) {
+        const suffix = names.get(projectId) ?? id.slice(0, 8);
+        for (let attempt = 0; !sectionId; attempt++) {
+          const unique = attempt === 0 ? name : attempt === 1 ? `${name} (${suffix})` : `${name} (${suffix} ${attempt})`;
+          try { sectionId = (await bb.sdk.threadSections.create({ name: unique })).id; }
+          catch (error) { if (!hasStatus(error, 409)) throw error; }
+        }
+        db.transaction(() => {
+          db.prepare("UPDATE work_folders SET sectionId = ? WHERE id = ?").run(sectionId, id);
+          db.prepare("INSERT OR REPLACE INTO group_home VALUES (?, ?)").run(sectionId, projectId);
+        })();
+      }
+      const members = db.prepare("SELECT id FROM thread_placement WHERE workFolderId = ?").all(id) as { id: string }[];
+      for (const member of members) {
+        await bb.sdk.threads.update({ threadId: member.id, sectionId }).catch(error => {
+          if (!hasStatus(error, 404)) throw error;
+        });
+      }
+      db.transaction(() => {
+        db.prepare("UPDATE thread_placement SET project = ? WHERE workFolderId = ? AND parent IS NULL").run(sectionId, id);
+        db.prepare("UPDATE work_folders SET moved = 1 WHERE id = ?").run(id);
+      })();
+    }
+    changed();
   }
   function snoozes(): Record<string, number> {
     const rows = db.prepare("SELECT id, until FROM snoozes WHERE until > ?").all(Date.now()) as { id: string; until: number }[];
@@ -152,52 +165,49 @@ export default function plugin(bb: BbPluginApi) {
     const threads = projects.flatMap(p => p.threads.map(t => ({ ...t,
       isArchived: t.archivedAt !== null, isHidden: t.visibility === "hidden" })));
     const saved = placements();
-    const folders = workFolders();
-    const index = threadIndex(projects, threads, saved, folders);
+    const groups = threadGroups(snapshot.sections, groupHomes());
+    const index = threadIndex(projects, threads, saved, groups);
     const parked = snoozedSubtrees(index.live, snoozes(), Date.now());
     function displayedParent(t: typeof threads[number]) {
       return t.parentThreadId && index.byId.has(t.parentThreadId) ? t.parentThreadId : null;
     }
-    return { projects, saved, folders, index, parked, displayedParent, personalId: snapshot.personalProject.id };
+    return { projects, sections: snapshot.sections, saved, groups, index, parked, displayedParent, personalId: snapshot.personalProject.id };
   }
-  const putPlacement = db.prepare("INSERT OR REPLACE INTO thread_placement (id, folder, project, parent, position, workFolderId) VALUES (?, ?, ?, ?, ?, ?)");
-  async function moveWorkspace({ projectId, environmentId, sourceFolderId, destinationFolderId }: z.infer<typeof workspaceMove>) {
-    if (sourceFolderId === destinationFolderId) return null;
-    const { projects, folders, index, parked, displayedParent } = await readThreadLayout();
-    if (!projects.some(p => p.id === projectId) || (destinationFolderId &&
-      !folders.some(folder => folder.id === destinationFolderId && folder.projectId === projectId))) {
-      throw new Error("The project or destination group is no longer available.");
-    }
+  const putPlacement = db.prepare("INSERT OR REPLACE INTO thread_placement (id, folder, project, parent, position) VALUES (?, ?, ?, ?, ?)");
+  async function moveWorkspace({ environmentId, from, toGroupId }: z.infer<typeof workspaceMove>) {
+    if (from === toGroupId) return null;
+    const { groups, index, parked, displayedParent } = await readThreadLayout();
+    if (!groups.some(group => group.id === (toGroupId ?? from))) throw new Error("This thread group is no longer available.");
     const members = index.live.filter(t => t.environmentId === environmentId && !parked.has(t.id) &&
-      displayedParent(t) === null && index.folder(t) === projectId && (index.workFolder(t)?.id ?? null) === sourceFolderId);
+      displayedParent(t) === null && index.listOf(t) === from);
     if (members.length < 2) throw new Error("This shared workspace heading is no longer available.");
+    await Promise.all(members.map(t => bb.sdk.threads.update({ threadId: t.id, sectionId: toGroupId })));
     db.transaction(() => {
       for (const t of members) {
-        const filedProject = t.projectId === projectId ? null : projectId;
-        putPlacement.run(t.id, filedProject, projectId, null, index.position(t, null), destinationFolderId);
+        const project = index.group(t)?.projectId ?? t.projectId;
+        putPlacement.run(t.id, toGroupId || t.projectId === project ? null : project, toGroupId ?? project, null, index.position(t, null));
       }
     })();
     changed();
     return null;
   }
   async function moveThread(id: string, drop: Drop) {
-    const { projects, saved, folders, index, parked, displayedParent } = await readThreadLayout();
+    const { projects, saved, groups, index, parked, displayedParent } = await readThreadLayout();
     const thread = index.byId.get(id);
     const target = index.byId.get(drop.id);
-    const destinationFolder = drop.kind === "workFolder" ? folders.find(folder => folder.id === drop.id) : undefined;
+    const destinationGroup = drop.kind === "group" ? groups.find(group => group.id === drop.id) : undefined;
     const threadDestination = drop.kind === "before" || drop.kind === "after" || drop.kind === "inside";
     const project = drop.kind === "project" ? drop.id
-      : destinationFolder?.projectId ?? (threadDestination && target ? index.folder(target) : undefined);
-    if (!thread || !project || !projects.some(p => p.id === project) || target?.id === id)
+      : destinationGroup ? destinationGroup.projectId ?? destinationGroup.id
+      : threadDestination && target ? index.folder(target) : undefined;
+    if (!thread || !project || (drop.kind === "project" && !projects.some(p => p.id === project)) || target?.id === id)
       throw new Error("The thread or destination is no longer available.");
     if (parked.has(id) || (threadDestination && parked.has(drop.id))) throw new Error("The thread or destination is snoozed.");
-    if (destinationFolder && (thread.parentThreadId || index.folder(thread) !== project))
-      throw new Error("Move a top-level thread from the same project into this thread group.");
     const parent = drop.kind === "inside" ? drop.id : threadDestination ? displayedParent(target!) : null;
     if (wouldCycle(id, parent, index.byId)) throw new Error("A thread cannot be moved into its own family.");
-    const workFolderId = destinationFolder?.id ?? (!parent && threadDestination && target ? index.workFolder(target)?.id : undefined);
-    const siblings = index.live.filter(t => t.id !== id && displayedParent(t) === parent && index.folder(t) === project
-      && (parent || index.workFolder(t)?.id === workFolderId))
+    const groupId = destinationGroup?.id ?? (!parent && threadDestination && target ? index.group(target)?.id : undefined);
+    const list = groupId ?? project;
+    const siblings = index.live.filter(t => t.id !== id && displayedParent(t) === parent && (parent || index.listOf(t) === list))
       .sort((a, b) => index.position(a, parent) - index.position(b, parent) || a.id.localeCompare(b.id));
     const slot = drop.kind === "before" || drop.kind === "after"
       ? siblings.findIndex(t => t.id === drop.id) + Number(drop.kind === "after") : 0;
@@ -205,20 +215,24 @@ export default function plugin(bb: BbPluginApi) {
     const next = slot < siblings.length ? index.position(siblings[slot], parent) : undefined;
     const position = previous === undefined ? (next ?? -thread.createdAt) - 1024
       : next === undefined ? previous + 1024 : previous + (next - previous) / 2;
-    const folder = !parent && project !== thread.projectId ? project : null;
-    if (thread.parentThreadId !== parent) await bb.sdk.threads.update({ threadId: id, parentThreadId: parent });
+    const folder = !parent && !groupId && project !== thread.projectId ? project : null;
+    const change = {
+      ...(thread.parentThreadId !== parent && { parentThreadId: parent }),
+      ...((thread.sectionId ?? null) !== (groupId ?? null) && { sectionId: groupId ?? null }),
+    };
+    if (Object.keys(change).length) await bb.sdk.threads.update({ threadId: id, ...change });
     db.transaction(() => {
       const naturalPosition = -thread.createdAt;
-      if (folder === null && !workFolderId && naturalPosition > (previous ?? -Infinity) && naturalPosition < (next ?? Infinity)) {
+      if (folder === null && naturalPosition > (previous ?? -Infinity) && naturalPosition < (next ?? Infinity)) {
         db.prepare("DELETE FROM thread_placement WHERE id = ?").run(id);
       } else if (position !== previous && position !== next) {
-        putPlacement.run(id, folder, project, parent, position, workFolderId ?? null);
+        putPlacement.run(id, folder, list, parent, position);
       } else {
         // Identical creation times or exhausted midpoint precision need fresh space.
         siblings.splice(slot, 0, thread);
         const base = -siblings.reduce((latest, t) => Math.max(latest, t.createdAt), thread.createdAt);
         siblings.forEach((t, i) => putPlacement.run(t.id, t.id === id ? folder : saved[t.id]?.folder ?? null,
-          project, parent, base + i * 1024, workFolderId ?? null));
+          list, parent, base + i * 1024));
       }
     })();
     changed();
@@ -241,7 +255,7 @@ export default function plugin(bb: BbPluginApi) {
       try {
         await bb.sdk.threads.markUnread({ threadId: id });
       } catch (error) {
-        if (!(error instanceof Error && "status" in error && error.status === 404)) throw error;
+        if (!hasStatus(error, 404)) throw error;
       }
       if (db.prepare("DELETE FROM snoozes WHERE id = ? AND until = ? AND since = ?").run(id, until, snooze.since).changes) changed();
       return null;
@@ -305,6 +319,7 @@ export default function plugin(bb: BbPluginApi) {
     if (db.prepare("DELETE FROM thread_placement WHERE id = ?").run(thread.id).changes) changed();
   });
 
+  let groupMove: Promise<void> | undefined;
   let initialCheck: Promise<void> | undefined;
   async function wakeAlreadyWorking() {
     const timers = snoozes();
@@ -317,6 +332,11 @@ export default function plugin(bb: BbPluginApi) {
     layout: async () => {
       initialCheck ??= wakeAlreadyWorking().catch(error => { initialCheck = undefined; throw error; });
       await initialCheck;
+      groupMove ??= queueLayoutChange(moveOldGroups).catch(error => {
+        groupMove = undefined;
+        bb.log.warn(`Could not move thread groups to BB sections: ${error}`);
+      });
+      await groupMove;
       const expired = db.prepare("SELECT id, until FROM snoozes WHERE until <= ?").all(Date.now()) as { id: string; until: number }[];
       await Promise.all(expired.map(({ id, until }) => wakeUnread(id, until).catch(error => {
         bb.log.warn(`Could not wake expired snooze for thread ${id}: ${error}`);
@@ -326,7 +346,7 @@ export default function plugin(bb: BbPluginApi) {
         [projectId, letters ? { color, icon, letters } : { color, icon }]));
       const assignments = db.prepare("SELECT threadId, groupId FROM personal_thread_group").all() as { threadId: string; groupId: z.infer<typeof groupId> }[];
       const personalThreads = Object.fromEntries(assignments.map(row => [row.threadId, row.groupId]));
-      return { projectGroups: await projectGroups(), personalThreads, appearances, pins: pins(), placements: placements(), snoozes: snoozes(), workFolders: workFolders() };
+      return { projectGroups: await projectGroups(), personalThreads, appearances, pins: pins(), placements: placements(), snoozes: snoozes(), groupHomes: groupHomes() };
     },
     assignPersonalThread: ({ threadId, groupId }) => queueLayoutChange(async () => {
       const { index, personalId, displayedParent } = await readThreadLayout();
@@ -338,51 +358,25 @@ export default function plugin(bb: BbPluginApi) {
       return null;
     }),
     assignProject: ({ projectId, groupId }) => queueLayoutChange(async () => {
-      const projects = await bb.sdk.projects.list({ includePersonal: true });
-      if (!projects.some(project => project.id === projectId)) throw new Error("This project is no longer available.");
+      const { projects, sections } = await readThreadLayout();
+      if (![...projects, ...sections].some(item => item.id === projectId)) throw new Error("This project or thread group is no longer available.");
       db.prepare("INSERT OR REPLACE INTO project_membership VALUES (?, ?)").run(projectId, groupId);
       changed();
       return null;
     }),
     moveWorkspace: move => queueLayoutChange(() => moveWorkspace(move)),
     moveThread: ({ id, drop }) => queueLayoutChange(() => moveThread(id, drop)),
-    createFolderThread: ({ folderId, request }) => queueLayoutChange(async () => {
-      const folder = db.prepare("SELECT projectId FROM work_folders WHERE id = ?").get(folderId) as Pick<WorkFolder, "projectId"> | undefined;
-      if (!folder) throw new Error("This thread group is no longer available.");
-      if (request.projectId !== folder.projectId) throw new Error("Choose the thread group’s project before sending.");
-      // BB's create endpoint validates the provider-specific workspace and prompt input.
-      const thread = await bb.sdk.threads.spawn(request as NewThreadRequest);
-      try {
-        putPlacement.run(thread.id, null, request.projectId, null, -thread.createdAt, folderId);
-      } catch (error) {
-        bb.log.warn(`Could not file new thread ${thread.id}: ${error}`);
-        return { threadId: thread.id, filed: false };
-      }
-      changed();
-      return { threadId: thread.id, filed: true };
-    }),
-    createFolder: ({ projectId, name }) => queueLayoutChange(async () => {
-      const snapshot = await bb.sdk.projects.sidebarBootstrap();
-      if (![snapshot.personalProject, ...snapshot.projects].some(project => project.id === projectId))
-        throw new Error("This project is no longer available.");
-      requireUniqueFolderName(projectId, name);
-      const folder = { id: randomUUID(), projectId, name };
-      db.prepare("INSERT INTO work_folders (id, projectId, name) VALUES (?, ?, ?)").run(folder.id, projectId, name);
-      changed();
-      return folder;
-    }),
-    renameFolder: ({ id, name }) => queueLayoutChange(() => {
-      const folder = db.prepare("SELECT projectId FROM work_folders WHERE id = ?").get(id) as Pick<WorkFolder, "projectId"> | undefined;
-      if (!folder) throw new Error("This thread group is no longer available.");
-      requireUniqueFolderName(folder.projectId, name, id);
-      db.prepare("UPDATE work_folders SET name = ? WHERE id = ?").run(name, id);
-      changed();
-      return null;
-    }),
-    removeFolder: ({ id }) => queueLayoutChange(() => {
+    placeGroup: ({ groupId, projectId }) => queueLayoutChange(async () => {
+      const { projects, sections } = await readThreadLayout();
+      const home = groupHomes()[groupId];
+      if (!sections.some(section => section.id === groupId)) throw new Error("This thread group is no longer available.");
+      if (projectId && !projects.some(project => project.id === projectId)) throw new Error("This project is no longer available.");
       db.transaction(() => {
-        db.prepare("UPDATE thread_placement SET workFolderId = NULL WHERE workFolderId = ?").run(id);
-        db.prepare("DELETE FROM work_folders WHERE id = ?").run(id);
+        if (projectId) db.prepare("INSERT OR REPLACE INTO group_home VALUES (?, ?)").run(groupId, projectId);
+        else db.prepare("DELETE FROM group_home WHERE groupId = ?").run(groupId);
+        // A group that leaves its project stays on the same tab.
+        if (home && !projectId) db.prepare(`INSERT OR REPLACE INTO project_membership
+          VALUES (?, COALESCE((SELECT groupId FROM project_membership WHERE projectId = ?), 'work'))`).run(groupId, home);
       })();
       changed();
       return null;
@@ -400,9 +394,9 @@ export default function plugin(bb: BbPluginApi) {
     },
     wake: ({ id, until }) => wakeUnread(id, until),
     setAppearance: ({ projectId, appearance: { color, icon, letters } }) => queueLayoutChange(async () => {
-      const snapshot = await bb.sdk.projects.sidebarBootstrap();
-      if (![snapshot.personalProject, ...snapshot.projects].some(project => project.id === projectId))
-        throw new Error("This project is no longer available.");
+      const { personalProject, projects, sections } = await bb.sdk.projects.sidebarBootstrap();
+      if (![personalProject, ...projects, ...sections].some(item => item.id === projectId))
+        throw new Error("This project or thread group is no longer available.");
       if (color === null && icon === null && !letters) {
         db.prepare("DELETE FROM project_appearance WHERE projectId = ?").run(projectId);
       } else {

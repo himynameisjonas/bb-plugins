@@ -3,23 +3,27 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { toast } from "sonner";
 import {
-  definePluginApp, experimental_NewThreadComposer as NewThreadComposer, experimental_THREAD_ACTION_GROUPS, experimental_Icon as Icon, experimental_ThreadActionsContextMenu as ThreadMenu,
+  definePluginApp, experimental_THREAD_ACTION_GROUPS, experimental_Icon as Icon, experimental_ThreadActionsContextMenu as ThreadMenu,
   experimental_useThreadActions as useThreadActions, experimental_ThreadStatusGlyph as StatusGlyph, experimental_useSidebarThreads as useThreads,
-  useBbNavigate, useSdk, useSettings, useSidebarThreadShortcut, useRealtime, useRealtimeConnectionState, useRpc, type PluginSidebarThread, type PluginThreadListProps, type PluginNavPanelProps, type PluginThreadActionTarget, type PluginThreadActionsInlineItem,
+  useBbNavigate, useSdk, useSettings, useSidebarThreadShortcut, useRealtime, useRealtimeConnectionState, useRpc, type PluginSidebarThread, type PluginThreadListProps, type PluginThreadActionTarget, type PluginThreadActionsInlineItem,
 } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
 import type { contract } from "./server";
 import { experimental_useRpcKeyedQuery as useKeyedQuery } from "@get-bb/plugin-sdk/app";
 import { messageTimesContract } from "./message-times";
-import { letterPair, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, threadsUnder, workingFamilies, workspaceRows, wouldCycle, type Drop, projectView, type WorkFolder } from "./model";
+import { isEmoji, markPattern, markText, projectColors, projectIcons, type ProjectAppearance, agentWorking, blocked, waitingUnder, groupProjects, localDateTime, presets, threadAge, threadsUnder, workingFamilies, workspaceRows, wouldCycle, type Drop, projectView, threadGroups, type ThreadGroup } from "./model";
 import { usePortalScopeProps } from "./lib/portal-scope";
 
 const focusRing = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
 const smallButton = "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active disabled:opacity-40 pointer-coarse:size-10 max-md:size-10 " + focusRing;
 const rowActions = "flex w-0 shrink-0 items-center gap-0.5 overflow-hidden opacity-0 pointer-events-none group-has-[:focus-visible]/ps-row:w-auto group-has-[:focus-visible]/ps-row:opacity-100 group-has-[:focus-visible]/ps-row:pointer-events-auto group-hover/ps-row:w-auto group-hover/ps-row:opacity-100 group-hover/ps-row:pointer-events-auto focus-within:w-auto focus-within:opacity-100 focus-within:pointer-events-auto has-[[data-state=open]]:w-auto has-[[data-state=open]]:opacity-100 has-[[data-state=open]]:pointer-events-auto";
-type WorkspaceSource = { projectId: string; environmentId: string; sourceFolderId: string | null };
-type DraggedItem = { kind: "thread"; id: string } | { kind: "workspace"; source: WorkspaceSource };
-type Choice = { label: string; run: () => void; disabled?: boolean };
+type WorkspaceSource = { projectId: string; environmentId: string; groupId?: string };
+type DraggedItem = { kind: "thread"; id: string } | { kind: "workspace"; source: WorkspaceSource } | { kind: "group"; group: ThreadGroup };
+const topLevel = "top-level";
+type Choice = { label: string; run: () => void; disabled?: boolean; choices?: Choice[] };
+
+const menuContent = "z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-36 max-w-72 overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md";
+const menuItem = "cursor-default break-words rounded px-2 py-1.5 text-xs pointer-coarse:flex max-md:flex pointer-coarse:min-h-10 max-md:min-h-10 pointer-coarse:items-center max-md:items-center outline-none data-[highlighted]:bg-accent data-[disabled]:opacity-40";
 
 function Options({ label, icon, choices }: { label: string; icon: string; choices: Choice[] }) {
   const scope = usePortalScopeProps();
@@ -28,9 +32,13 @@ function Options({ label, icon, choices }: { label: string; icon: string; choice
       <Icon name={icon} className="size-3.5" />
     </Menu.Trigger>
     <Menu.Portal><Menu.Content {...scope} side="bottom" align="end" sideOffset={3}
-      className="z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-36 max-w-72 overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md">
-      {choices.map(c => <Menu.Item key={c.label} disabled={c.disabled} onSelect={c.run}
-        className="cursor-default break-words rounded px-2 py-1.5 text-xs pointer-coarse:flex max-md:flex pointer-coarse:min-h-10 max-md:min-h-10 pointer-coarse:items-center max-md:items-center outline-none data-[highlighted]:bg-accent data-[disabled]:opacity-40">{c.label}</Menu.Item>)}
+      className={menuContent}>
+      {choices.map(c => c.choices ? <Menu.Sub key={c.label}>
+        <Menu.SubTrigger className={menuItem}>{c.label} <Icon name="ChevronRight" className="float-right ml-2 size-3.5" /></Menu.SubTrigger>
+        <Menu.Portal><Menu.SubContent {...scope} collisionPadding={8} className={menuContent}>
+          {c.choices.map((item, i) => <Menu.Item key={i} onSelect={item.run} className={menuItem}>{item.label}</Menu.Item>)}
+        </Menu.SubContent></Menu.Portal>
+      </Menu.Sub> : <Menu.Item key={c.label} disabled={c.disabled} onSelect={c.run} className={menuItem}>{c.label}</Menu.Item>)}
     </Menu.Content></Menu.Portal>
   </Menu.Root>;
 }
@@ -52,23 +60,26 @@ function initial(name: string) {
   return Array.from(name.trim())[0]?.toUpperCase();
 }
 
-function ProjectMark({ name, appearance = automatic }: { name: string; appearance?: ProjectAppearance }) {
+function ProjectMark({ name, appearance = automatic, small, group }: { name: string; appearance?: ProjectAppearance; small?: boolean; group?: boolean }) {
+  const icon = appearance.icon ?? (group ? "GridView" : null);
   const hue = Array.from(name).reduce((h, c) => (h * 31 + c.codePointAt(0)!) % 360, 0);
   const color = appearance.color ? palette[appearance.color] : "hsl(" + hue + " 64% 52%)";
-  return <span aria-hidden className="flex size-5 shrink-0 items-center justify-center rounded-md text-[11px] font-semibold"
+  return <span aria-hidden className={"flex shrink-0 items-center justify-center font-semibold " + (small ? "size-4 rounded text-[9px]" : "size-5 rounded-md text-[11px]")}
     style={{ backgroundColor: `color-mix(in srgb, ${color} 15%, transparent)`,
       color: `color-mix(in srgb, ${color} 40%, var(--foreground))` }}>
-    {appearance.letters && letterPair.test(appearance.letters) ? <span className="text-[9px] leading-none tracking-tight">{appearance.letters}</span>
-      : appearance.icon ? <Icon name={appearance.icon} className="size-3.5" /> : initial(name)}
+    {appearance.letters && markPattern.test(appearance.letters) ? <span className={"leading-none " + (isEmoji(appearance.letters)
+      ? small ? "text-[11px]" : "text-[13px]" : small ? "text-[8px] tracking-tight" : "text-[9px] tracking-tight")}>{appearance.letters}</span>
+      : icon ? <Icon name={icon} className={small ? "size-3" : "size-3.5"} /> : initial(name)}
   </span>;
 }
 
-function AppearancePicker({ name, value = automatic, save, close }: {
-  name: string; value?: ProjectAppearance; save: (next: ProjectAppearance) => Promise<void>; close: () => void;
+function AppearancePicker({ name, group, value = automatic, save, close }: {
+  name: string; group?: boolean; value?: ProjectAppearance; save: (next: ProjectAppearance) => Promise<void>; close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const title = group ? "Thread group appearance" : "Project appearance";
   const [draft, setDraft] = useState(value);
-  const invalidLetters = !!draft.letters && !letterPair.test(draft.letters);
+  const invalidLetters = !!draft.letters && !markPattern.test(draft.letters);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -88,12 +99,12 @@ function AppearancePicker({ name, value = automatic, save, close }: {
     }
   }
   const option = "flex min-h-9 items-center justify-center rounded-md hover:bg-accent aria-pressed:bg-state-active aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-primary " + focusRing;
-  return <dialog ref={dialog} aria-label="Project appearance" onCancel={e => saving ? e.preventDefault() : close()}
+  return <dialog ref={dialog} aria-label={title} onCancel={e => saving ? e.preventDefault() : close()}
     className="fixed inset-0 m-auto max-h-[90dvh] w-80 max-w-[94vw] overflow-y-auto rounded-xl bg-popover p-4 text-popover-foreground shadow-lg backdrop:bg-black/40">
     <form onSubmit={e => { e.preventDefault(); void submit(); }}>
-      <h2 className="text-sm font-semibold">Project appearance</h2>
+      <h2 className="text-sm font-semibold">{title}</h2>
       <div className="my-3 flex items-center gap-2 rounded-md bg-sidebar-accent px-2 py-2 text-sm font-medium">
-        <ProjectMark name={name} appearance={draft} /><span className="truncate" title={name}>{name}</span>
+        <ProjectMark name={name} appearance={draft} group={group} /><span className="truncate" title={name}>{name}</span>
       </div>
       <fieldset disabled={saving}>
         <legend className="mb-1 text-xs font-medium text-muted-foreground">Color</legend>
@@ -110,24 +121,26 @@ function AppearancePicker({ name, value = automatic, save, close }: {
         <legend className="mb-1 text-xs font-medium text-muted-foreground">Icon</legend>
         <div className="grid grid-cols-6 gap-1">
           {[null, ...projectIcons].map(icon => {
-            const label = icon === "GitBranch" ? "Git branch" : icon ?? "Project initial";
+            const label = icon === "GitBranch" ? "Git branch" : icon ?? (group ? "Group icon" : "Project initial");
             return <button key={label} type="button" title={label} aria-label={label} aria-pressed={!draft.letters && draft.icon === icon}
               className={option} onClick={() => setDraft({ color: draft.color, icon })}>
-              {icon ? <Icon name={icon} className="size-4" /> : initial(name)}
+              {icon ? <Icon name={icon} className="size-4" /> : group ? <Icon name="GridView" className="size-4" /> : initial(name)}
             </button>;
           })}
         </div>
         <label className="mt-2 flex items-center justify-between gap-2 text-xs font-medium">
-          Two letters
-          <input type="text" value={draft.letters ?? ""} placeholder="AB" autoComplete="off" spellCheck={false}
-            aria-invalid={invalidLetters} aria-describedby={invalidLetters ? "letters-help" : undefined}
-            className={"w-14 rounded-md border border-input bg-background px-2 py-1.5 text-center text-sm " + focusRing}
+          Two letters or an emoji
+          <input type="text" value={draft.letters ?? ""} placeholder="AB 🚀" autoComplete="off" spellCheck={false}
+            aria-invalid={invalidLetters} aria-describedby="letters-help"
+            className={"w-16 rounded-md border border-input bg-background px-2 py-1.5 text-center text-sm " + focusRing}
             onChange={e => {
-              const letters = Array.from(e.target.value.normalize("NFC")).slice(0, 2).join("");
+              const letters = markText(e.target.value, draft.letters);
               setDraft({ color: draft.color, icon: null, letters: letters || undefined });
             }} />
         </label>
-        {invalidLetters && <p id="letters-help" className="mt-1 text-xs text-muted-foreground">Enter two letters or clear the field.</p>}
+        <p id="letters-help" className={"mt-1 text-xs text-muted-foreground" + (invalidLetters ? "" : " pointer-coarse:hidden")}>
+          {invalidLetters ? "Enter two letters or one emoji, or clear the field." : "On a Mac, press Control-Command-Space in the field to pick an emoji."}
+        </p>
       </fieldset>
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2 text-xs">
@@ -334,29 +347,6 @@ function useLayout() {
   return { layout, rpc, write, refresh, error };
 }
 
-const folderComposePath = "new-folder-thread";
-
-function FolderCompose({ subPath }: PluginNavPanelProps) {
-  const { layout, rpc, error, refresh } = useLayout();
-  const nav = useBbNavigate();
-  const folder = layout?.workFolders.find(folder => folder.id === subPath);
-  if (!layout) return error
-    ? <button type="button" className="m-4 text-sm" onClick={refresh}>Couldn’t load the thread group. Retry</button>
-    : <p role="status" className="m-4 text-sm text-muted-foreground">Loading thread group…</p>;
-  if (!folder) return <p className="m-4 text-sm text-muted-foreground">Open a thread group in the sidebar to start a thread there.</p>;
-  return <div className="flex h-full min-h-0 flex-col overflow-auto">
-    <h1 className="mx-auto mt-auto w-full max-w-3xl px-4 pb-4 text-lg font-semibold">New thread in {folder.name}</h1>
-    <div className="mx-auto w-full max-w-3xl px-4 pb-4">
-      <NewThreadComposer key={folder.id} layout="document" defaultProjectId={folder.projectId}
-        draftKey={"project-sidebar.folder." + folder.id} focusRequest={1} onSubmit={async request => {
-          const result = await rpc.call("createFolderThread", { folderId: folder.id, request });
-          if (!result.filed) toast.error("Thread created. It appears in the project list because it couldn’t be filed.");
-          nav.toThread(result.threadId);
-        }} />
-    </div>
-  </div>;
-}
-
 const customSnooze = "Choose date and time…";
 
 function SnoozePicker({ title, close, submit }: { title: string; close: () => void; submit: (until: number) => void }) {
@@ -395,10 +385,10 @@ function SnoozePicker({ title, close, submit }: { title: string; close: () => vo
   </dialog>;
 }
 
-function ThreadRow({ thread: t, active, depth, disclosure, attention, projectName, until, snooze, wake, moves, working, indicator, now, filing }: {
+function ThreadRow({ thread: t, active, depth, disclosure, attention, projectName, origin, until, snooze, wake, moves, working, indicator, now, filing }: {
   thread: PluginSidebarThread; active: boolean; depth: number; disclosure: ReactNode; attention?: ReactNode; now: number;
-  projectName?: string; until?: number; moves: Choice[]; working: boolean; indicator?: Drop["kind"];
-  filing?: { folders: WorkFolder[]; currentId?: string; move: (folderId: string | null) => void };
+  projectName?: string; origin?: { name: string; appearance?: ProjectAppearance }; until?: number; moves: Choice[]; working: boolean; indicator?: Drop["kind"];
+  filing?: { groups: ThreadGroup[]; currentId?: string; move: (groupId: string | null) => void };
   snooze: (id: string, until: number) => void; wake: (id: string, until: number) => void;
 }) {
   const shortcut = useSidebarThreadShortcut(t.id);
@@ -410,8 +400,8 @@ function ThreadRow({ thread: t, active, depth, disclosure, attention, projectNam
     action: { label: choice.label, icon: choice.label === "Move up" ? "ArrowUp" : choice.label === "Move down" ? "ArrowDown" : "LayoutList", run: choice.run, disabled: choice.disabled },
   }));
   if (filing) {
-    const items = filing.folders.filter(folder => folder.id !== filing.currentId)
-      .map(folder => ({ id: folder.id, label: folder.name }));
+    const items = filing.groups.filter(group => group.id !== filing.currentId)
+      .map(group => ({ id: group.id, label: group.name }));
     if (filing.currentId) items.push({ id: "unfiled", label: "Remove from group" });
     if (items.length) inline.push({
       key: "file-thread", group: experimental_THREAD_ACTION_GROUPS.organize,
@@ -442,11 +432,13 @@ function ThreadRow({ thread: t, active, depth, disclosure, attention, projectNam
       {(indicator === "before" || indicator === "after") && <span aria-hidden="true"
         className={"pointer-events-none absolute inset-x-1 z-10 h-0.5 bg-foreground " + (indicator === "before" ? "top-0" : "bottom-0")} />}
       {disclosure && <span className="absolute inset-y-0 flex items-center" style={{ left: indent - 20 }}>{disclosure}</span>}
+      {origin && <span title={origin.name} className="mr-1.5"><ProjectMark small {...origin} /></span>}
       <a href={t.href} draggable={!until} data-project-thread={t.id} data-sidebar-thread-id={t.id} data-sidebar-thread-shortcut-target=""
         aria-keyshortcuts={shortcut?.ariaKeyshortcuts} aria-current={active ? "page" : undefined} title={t.displayTitle}
         className={"min-w-0 flex-1 self-stretch content-center truncate rounded-sm py-1 text-sm pointer-coarse:text-base max-md:text-base " + focusRing + (t.isUnread ? " font-semibold" : "")}>
         {t.isUnread && <span className="sr-only">Unread, </span>}
         {t.displayTitle}
+        {origin && <span className="sr-only"> in {origin.name}</span>}
         {date && <span className="block truncate text-xs font-normal text-muted-foreground">{projectName} · {date}</span>}
       </a>
       {shortcut ? <kbd aria-hidden="true" className="pointer-events-none shrink-0 rounded-sm bg-state-hover px-1.5 py-1 text-xs leading-none tabular-nums text-muted-foreground">{shortcut.label}</kbd> : until ? <button type="button" className={"shrink-0 rounded px-1.5 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:min-h-10 max-md:min-h-10 " + focusRing}
@@ -511,12 +503,12 @@ function useSharedGitCheckouts(threads: readonly PluginSidebarThread[]) {
   return gitIds;
 }
 
-function folderKey(id: string) {
-  return JSON.stringify(["work-folder", id]);
+function groupKey(id: string) {
+  return JSON.stringify(["thread-group", id]);
 }
 
-function workspaceKey(project: string, parent: string | null, environment: string, folderId?: string) {
-  return JSON.stringify(folderId ? ["workspace", project, parent, environment, folderId]
+function workspaceKey(project: string, parent: string | null, environment: string, groupId?: string) {
+  return JSON.stringify(groupId ? ["workspace", project, parent, environment, groupId]
     : ["workspace", project, parent, environment]);
 }
 
@@ -567,7 +559,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
     window.addEventListener("focus", tick);
     return () => { window.clearInterval(timer); window.removeEventListener("focus", tick); };
   }, []);
-  const { threads, projects, status } = useThreads();
+  const { threads, projects, sections, status } = useThreads();
   const gitCheckouts = useSharedGitCheckouts(threads);
   const working = useMemo(() => workingFamilies(threads.filter(t => !t.isArchived && !t.isHidden),
     t => agentWorking(t.status, t.activity.backgroundAgents)), [threads]);
@@ -578,13 +570,13 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
   const [pendingJump, setPendingJump] = useState<string | null>(null);
   const [dragged, setDragged] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; side: "before" | "after" } | null>(null);
-  function endDrag() { setDragged(null); setDropTarget(null); }
   const [moving, setMoving] = useState<DraggedItem | null>(null);
   const movingThread = moving?.kind === "thread" ? moving.id : null;
   const [threadDrop, setThreadDrop] = useState<Drop | null>(null);
-  const [appearanceProject, setAppearanceProject] = useState<string | null>(null);
+  function endDrag() { setDragged(null); setDropTarget(null); setMoving(null); setThreadDrop(null); }
+  const [appearanceItem, setAppearanceItem] = useState<{ id: string; name: string; group: boolean } | null>(null);
   const [editingProject, setEditingProject] = useState<string | null>(null);
-  const [editingFolder, setEditingFolder] = useState<{ projectId: string; folder?: WorkFolder } | null>(null);
+  const [editingGroup, setEditingGroup] = useState<{ projectId: string | null; group?: ThreadGroup } | null>(null);
   const [drawer, setDrawer] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [folded, setFolded] = useState<Set<string>>(() => {
@@ -601,13 +593,14 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
   }, [folded]);
   const toggle = (id: string) => updateFold(next => { if (next.has(id)) next.delete(id); else next.add(id); });
   const grouped = useMemo(() => groupProjects(projects, threads, layout?.pins ?? [],
-    layout?.snoozes ?? {}, Date.now(), layout?.placements, layout?.workFolders), [projects, threads, layout]);
+    layout?.snoozes ?? {}, Date.now(), layout?.placements,
+    threadGroups(sections, layout?.groupHomes ?? {})), [projects, threads, sections, layout]);
   const byId = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
   const names = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects]);
   const [selected, select] = useState(() => {
     try { return localStorage.getItem("project-sidebar.group") ?? ""; } catch { return ""; }
   });
-  const { groups: allGroups, asleep, folder, workFolder, rootOf } = grouped;
+  const { groups: allGroups, asleep, folder, groupFor, rootOf, threadGroups: allThreadGroups } = grouped;
   const personalId = projects.find(p => p.isPersonal)?.id;
   const view = useMemo(() => projectView(grouped, layout?.projectGroups ?? [], selected, personalId, layout?.personalThreads),
     [grouped, layout, selected, personalId]);
@@ -627,15 +620,15 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
     void write(rpc.call("assignProject", { projectId, groupId }));
   }
   const visibleThreads = allGroups.flatMap(group => group.rows);
-  const projectName = (t: PluginSidebarThread) => names.get(folder(t)) ?? "";
+  const projectName = (t: PluginSidebarThread) => groupFor(t)?.name ?? names.get(folder(t)) ?? "";
   const waiting = allGroups.flatMap(group => group.waiting);
   function jump(thread: PluginSidebarThread) {
     select(view.reveal(thread));
     updateFold(next => {
       const project = folder(thread);
       next.delete(project);
-      const folderId = workFolder(thread)?.id;
-      if (folderId) next.delete(folderKey(folderId));
+      const groupId = groupFor(thread)?.id;
+      if (groupId) next.delete(groupKey(groupId));
       const seen = new Set<string>();
       let row: PluginSidebarThread | undefined = thread;
       while (row && !seen.has(row.id)) {
@@ -643,7 +636,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
         const env = row.environment?.id;
         if (env) {
           next.delete(workspaceKey(project, row.parentThreadId, env));
-          next.delete(workspaceKey(project, null, env, folderId));
+          next.delete(workspaceKey(project, null, env, groupId));
         }
         if (row.parentThreadId) next.delete(row.parentThreadId);
         row = row.parentThreadId ? byId.get(row.parentThreadId) : undefined;
@@ -680,52 +673,85 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
     return <button type="button" className={"flex h-full w-5 items-center justify-center rounded text-muted-foreground hover:text-foreground " + focusRing} aria-expanded={!folded.has(id)}
       aria-label={label} onClick={() => toggle(id)}><Icon name={folded.has(id) ? "ChevronRight" : "ChevronDown"} className="size-3" /></button>;
   }
+  function openGroup(next: Set<string>, group: ThreadGroup) {
+    next.delete(group.projectId ?? group.id);
+    next.delete(groupKey(group.id));
+  }
+  function placeGroup(group: ThreadGroup, projectId: string | null) {
+    void write(rpc.call("placeGroup", { groupId: group.id, projectId }), () => updateFold(next => openGroup(next, { ...group, projectId })));
+  }
+  async function createGroup(name: string, projectId: string | null) {
+    const { id } = await sdk.threadSections.create({ name });
+    if (projectId) await rpc.call("placeGroup", { groupId: id, projectId });
+    else if (view.active) await rpc.call("assignProject", { projectId: id, groupId: view.active as GroupId });
+    await refresh();
+  }
+  function removeGroup(id: string) {
+    void write(sdk.threadSections.delete({ id }), () => updateFold(next => { next.delete(id); next.delete(groupKey(id)); }));
+  }
+  function composeIn(group: { id: string; projectId?: string | null }, rows: PluginSidebarThread[]) {
+    const newest = rows.find(t => groupFor(t)?.id === group.id);
+    nav.toCompose({ projectId: newest?.projectId ?? group.projectId ?? undefined, placement: { sectionId: group.id, pinned: false } });
+    onNavigate();
+  }
   function moveThread(id: string, drop: Drop) {
     void write(rpc.call("moveThread", { id, drop }), () => {
       const target = byId.get(drop.id);
       updateFold(next => {
         if (drop.kind === "project") next.delete(drop.id);
-        else if (drop.kind === "workFolder") {
-          const destination = layout?.workFolders.find(folder => folder.id === drop.id);
-          if (destination) next.delete(destination.projectId);
-          next.delete(folderKey(drop.id));
+        else if (drop.kind === "group") {
+          const destination = allThreadGroups.find(group => group.id === drop.id);
+          if (destination) openGroup(next, destination);
         } else if (target) {
           next.delete(folder(target));
-          const destination = workFolder(target);
-          if (destination) next.delete(folderKey(destination.id));
+          const destination = groupFor(target);
+          if (destination) openGroup(next, destination);
           if (drop.kind === "inside") next.delete(target.id);
         }
       });
     });
   }
-  function moveWorkspace(source: WorkspaceSource, destinationFolderId: string | null) {
-    void write(rpc.call("moveWorkspace", { ...source, destinationFolderId }), () => {
+  function moveWorkspace({ projectId, environmentId, groupId }: WorkspaceSource, toGroupId: string | null) {
+    void write(rpc.call("moveWorkspace", { environmentId, from: groupId ?? projectId, toGroupId }), () => {
+      const container = (id?: string | null) => id ? allThreadGroups.find(group => group.id === id)?.projectId ?? id : projectId;
       updateFold(next => {
-        const from = workspaceKey(source.projectId, null, source.environmentId, source.sourceFolderId ?? undefined);
-        const to = workspaceKey(source.projectId, null, source.environmentId, destinationFolderId ?? undefined);
+        const from = workspaceKey(container(groupId), null, environmentId, groupId);
+        const to = workspaceKey(container(toGroupId), null, environmentId, toGroupId ?? undefined);
         if (next.delete(from)) next.add(to);
-        next.delete(source.projectId);
-        if (destinationFolderId) next.delete(folderKey(destinationFolderId));
+        next.delete(container(toGroupId));
+        if (toGroupId) next.delete(groupKey(toGroupId));
       });
     });
   }
+  function reorderSide(e: DragEvent, header: HTMLElement, id: string) {
+    if (!dragged || dragged === id || !layout?.pins.includes(dragged) || !layout.pins.includes(id)) return null;
+    const rect = header.getBoundingClientRect();
+    const fraction = (e.clientY - rect.top) / rect.height;
+    // The middle of a project header takes the group in.
+    if (moving?.kind === "group" && header.dataset.projectDrop && fraction >= 0.28 && fraction <= 0.72) return null;
+    return fraction < 0.5 ? "before" : "after";
+  }
   function resolveDrop(e: DragEvent): Drop | null {
     if (!moving || !(e.target instanceof Element)) return null;
-    const row = e.target.closest<HTMLElement>("[data-thread-drop], [data-project-drop], [data-work-folder-drop]");
+    if (moving.kind === "group") {
+      const header = e.target.closest<HTMLElement>("[data-project-drop]");
+      const id = header?.dataset.projectDrop;
+      return header && id && id !== moving.group.projectId && !reorderSide(e, header, id) ? { kind: "project", id } : null;
+    }
+    const row = e.target.closest<HTMLElement>("[data-thread-drop], [data-project-drop], [data-group-drop]");
     if (!row) return null;
     if (moving.kind === "workspace") {
-      const { projectId, sourceFolderId } = moving.source;
-      if (row.dataset.projectDrop === projectId && sourceFolderId) return { kind: "project", id: projectId };
-      const destination = layout?.workFolders.find(folder => folder.id === row.dataset.workFolderDrop);
-      return destination && destination.projectId === projectId && destination.id !== sourceFolderId
-        ? { kind: "workFolder", id: destination.id } : null;
+      const { projectId, groupId } = moving.source;
+      if (row.dataset.projectDrop === projectId && groupId) return { kind: "project", id: projectId };
+      const destination = allThreadGroups.find(group => group.id === row.dataset.groupDrop);
+      return destination && destination.id !== groupId
+        ? { kind: "group", id: destination.id } : null;
     }
     if (row.dataset.projectDrop) return { kind: "project", id: row.dataset.projectDrop };
-    if (row.dataset.workFolderDrop) {
+    if (row.dataset.groupDrop) {
       const thread = byId.get(moving.id);
-      const destination = layout?.workFolders.find(folder => folder.id === row.dataset.workFolderDrop);
-      return thread && destination && !thread.parentThreadId && folder(thread) === destination.projectId
-        && workFolder(thread)?.id !== destination.id ? { kind: "workFolder", id: destination.id } : null;
+      const destination = allThreadGroups.find(group => group.id === row.dataset.groupDrop);
+      return thread && destination && (thread.parentThreadId || groupFor(thread)?.id !== destination.id) ? { kind: "group", id: destination.id } : null;
     }
     const target = byId.get(row.dataset.threadDrop ?? "");
     if (!target || target.id === moving.id) return null;
@@ -742,9 +768,12 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
         label: "Move to " + destination.name, run: () => assignPersonalThread(t.id, destination.id),
       }];
     }
+    const group = groupFor(t);
+    const above = t.parentThreadId ? byId.get(t.parentThreadId)?.projectId : group?.projectId;
+    const origin = group && t.projectId !== above ? names.get(t.projectId) : undefined;
     return <ThreadRow key={t.id} thread={t} active={t.id === activeThreadId} depth={depth} now={now}
       attention={attention} disclosure={hasChildren && foldButton(t.id, "Child threads of " + t.displayTitle)}
-      projectName={names.get(folder(t))} until={until} working={working.has(t.id)} snooze={snooze} wake={wake} moves={moves} filing={filing}
+      projectName={projectName(t)} origin={origin && !until ? { name: origin, appearance: layout?.appearances[t.projectId] } : undefined} until={until} working={working.has(t.id)} snooze={snooze} wake={wake} moves={moves} filing={filing}
       indicator={threadDrop?.id === t.id ? threadDrop.kind : undefined} />;
   }
   if (error && !layout) return <button type="button" className="p-2 text-xs" onClick={refresh}>Couldn’t load sidebar. Retry</button>;
@@ -773,31 +802,41 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
       const drop = resolveDrop(e);
       if (drop) {
         if (moving.kind === "thread") moveThread(moving.id, drop);
-        else moveWorkspace(moving.source, drop.kind === "workFolder" ? drop.id : null);
+        else if (moving.kind === "group") placeGroup(moving.group, drop.id === topLevel ? null : drop.id);
+        else moveWorkspace(moving.source, drop.kind === "group" ? drop.id : null);
       }
       setMoving(null);
       setThreadDrop(null);
     }}>
+    {appearanceItem && <AppearancePicker name={appearanceItem.name} group={appearanceItem.group} value={layout.appearances[appearanceItem.id]}
+      close={() => setAppearanceItem(null)} save={async appearance => {
+        await rpc.call("setAppearance", { projectId: appearanceItem.id, appearance });
+        await refresh();
+      }} />}
     <div className="mx-2 flex min-h-11 shrink-0 items-center gap-2 border-b border-border px-2">
       <span className="min-w-0 flex-1 truncate text-sm font-semibold">Threads</span>
       {!!waiting.length && <ThreadPicker waiting rows={waiting} project={projectName} jump={jump} next={nextWaiting} now={now} />}
+      <button type="button" aria-label="New thread group" title="New thread group" className={smallButton}
+        onClick={() => setEditingGroup({ projectId: null })}><Icon name="GridView" className="size-4" /></button>
       <ThreadPicker waiting={false} rows={visibleThreads} project={projectName} jump={jump} next={nextWaiting} now={now} />
     </div>
     <ProjectTabs tabs={layout.projectGroups} active={view.active} attention={view.attention}
       select={select} dragged={draggedPersonal ?? (dragged === personalId ? null : dragged)}
       assign={draggedPersonal ? assignPersonalThread : assign} />
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
+      {editingGroup && !editingGroup.projectId && <NameEditor name="" label="Thread group name" title="New thread group" maxLength={100}
+        onSave={name => createGroup(name, null)} onDone={() => setEditingGroup(null)} />}
       {!groups.length && <p role="status" className="px-2 py-4 text-xs leading-relaxed text-muted-foreground">
         {view.active ? "No projects to show. In All, drag a project or a Personal thread onto this tab." :
           asleep.length ? "All threads are snoozed." : "Start a thread to see its project here."}
       </p>}
       {groups.map((g, index) => {
         const projectCollapsed = folded.has(g.id);
-        const projectFolders = g.id === personalId ? layout.workFolders.filter(f => f.projectId === g.id) : g.folderGroups;
+        const self: ThreadGroup | undefined = g.isGroup ? { id: g.id, name: g.name, projectId: null } : undefined;
         function badge(roots: PluginSidebarThread[]) {
           return <AttentionBadge rows={waitingUnder(roots, g.children)} jump={jump} />;
         }
-        function drawSiblings(siblings: PluginSidebarThread[], parent: PluginSidebarThread | null, depth: number, folderId?: string): ReactNode {
+        function drawSiblings(siblings: PluginSidebarThread[], parent: PluginSidebarThread | null, depth: number, groupId?: string): ReactNode {
           const rows = workspaceRows(siblings, gitCheckouts, parent?.environment?.id, g.name);
           function drawThread(t: PluginSidebarThread, level: number, above?: PluginSidebarThread, below?: PluginSidebarThread) {
             const children = g.children.get(t.id) ?? [];
@@ -806,8 +845,8 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
               { label: "Move down", disabled: !below, run: () => below && moveThread(t.id, { kind: "after", id: below.id }) },
             ];
             const filing = !t.parentThreadId ? {
-              folders: projectFolders, currentId: folderId,
-              move: (id: string | null) => moveThread(t.id, id ? { kind: "workFolder", id } : { kind: "project", id: g.id }),
+              groups: allThreadGroups, currentId: groupId,
+              move: (id: string | null) => moveThread(t.id, id ? { kind: "group", id } : { kind: "project", id: self ? t.projectId : g.id }),
             } : undefined;
             return <div key={t.id}>{threadRow(t, level, !!children.length, undefined, moves, filing, folded.has(t.id) && badge(children))}
               {!!children.length && !folded.has(t.id) && <Branch depth={level + 1}>{drawSiblings(children, t, level + 1)}</Branch>}</div>;
@@ -815,13 +854,13 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
           const anchors = rows.map(row => row.kind === "thread" ? row.thread : row.members[0]);
           return rows.map((row, i) => {
             if (row.kind === "thread") return drawThread(row.thread, depth, anchors[i - 1], anchors[i + 1]);
-            const key = workspaceKey(g.id, parent?.id ?? null, row.id, folderId);
+            const key = workspaceKey(g.id, parent?.id ?? null, row.id, groupId);
             const collapsed = folded.has(key);
             const count = `${row.members.length} threads`;
-            const source = { projectId: g.id, environmentId: row.id, sourceFolderId: folderId ?? null };
-            const workspaceChoices = parent ? [] : projectFolders.filter(folder => folder.id !== folderId)
-              .map(folder => ({ label: "Move to " + folder.name, run: () => moveWorkspace(source, folder.id) }));
-            if (!parent && folderId) workspaceChoices.push({ label: "Remove from group", run: () => moveWorkspace(source, null) });
+            const source = { projectId: self ? row.members[0].projectId : g.id, environmentId: row.id, groupId };
+            const workspaceChoices = parent ? [] : allThreadGroups.filter(group => group.id !== groupId)
+              .map(group => ({ label: "Move to " + group.name, run: () => moveWorkspace(source, group.id) }));
+            if (!parent && groupId) workspaceChoices.push({ label: "Remove from group", run: () => moveWorkspace(source, null) });
             const canMove = workspaceChoices.length > 0;
             return <div key={key} data-shared-workspace={row.id}>
               <div className="group/ps-row flex items-center">
@@ -849,70 +888,73 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
             </div>;
           });
         }
+        const noun = self ? "thread group" : "project";
         const choices = [
+          ...(self ? [{ label: "Thread group appearance…", run: () => setAppearanceItem({ id: g.id, name: g.name, group: true }) },
+            { label: "Rename thread group", run: () => setEditingProject(g.id) },
+            { label: "Move into project", run: () => {}, choices: projects.map(p => ({ label: p.name, run: () => placeGroup(self, p.id) })) }] : []),
           ...layout.projectGroups.filter(tab => g.id !== personalId && tab.id !== view.groupOf(g.id)).map(tab => ({
             label: "Move to “" + tab.name + "”", run: () => assign(g.id, tab.id),
           })),
-          { label: "Project appearance…", run: () => setAppearanceProject(g.id) },
-          { label: "Rename project", run: () => setEditingProject(g.id) },
-          { label: "New thread group…", run: () => {
-            updateFold(next => next.delete(g.id));
-            setEditingFolder({ projectId: g.id });
-          } },
-          { label: g.pinned ? "Unpin project" : "Pin project", run: () => {
-          void write(rpc.call("pin", { id: g.id, pinned: !g.pinned }));
-        } }];
+          ...(self ? [] : [
+            { label: "Project appearance…", run: () => setAppearanceItem({ id: g.id, name: g.name, group: false }) },
+            { label: "Rename project", run: () => setEditingProject(g.id) },
+            { label: "New thread group…", run: () => {
+              updateFold(next => next.delete(g.id));
+              setEditingGroup({ projectId: g.id });
+            } },
+          ]),
+          { label: (g.pinned ? "Unpin " : "Pin ") + noun, run: () => void write(rpc.call("pin", { id: g.id, pinned: !g.pinned })) },
+          ...(self ? [{ label: "Remove thread group", run: () => removeGroup(g.id) }] : []),
+        ];
         return <section key={g.id} aria-label={g.name} className="group/project mb-1 last:mb-0">
-          {appearanceProject === g.id && <AppearancePicker name={g.name} value={layout.appearances?.[g.id]}
-            close={() => setAppearanceProject(null)} save={async appearance => {
-              await rpc.call("setAppearance", { projectId: g.id, appearance });
-              await refresh();
-            }} />}
-          <div data-project-controls="" data-project-drop={g.id} className={"group/ps-row relative flex min-h-9 items-center rounded-md px-0.5 pointer-coarse:min-h-11 max-md:min-h-11 " +
-            (threadDrop?.kind === "project" && threadDrop.id === g.id ? "ring-1 ring-inset ring-ring" : "")}
+          <div data-project-controls="" data-container={g.id} data-project-drop={self ? undefined : g.id} data-group-drop={self?.id} className={"group/ps-row relative flex min-h-9 items-center rounded-md px-0.5 pointer-coarse:min-h-11 max-md:min-h-11 " +
+            (threadDrop?.id === g.id ? "ring-1 ring-inset ring-ring" : "")}
             onDragOver={e => {
-              if (!dragged || !layout.pins.includes(dragged) || dragged === g.id || !g.pinned) return;
+              const side = reorderSide(e, e.currentTarget, g.id);
+              if (!side) { if (dropTarget) setDropTarget(null); return; }
               e.preventDefault();
+              e.stopPropagation();
               e.dataTransfer.dropEffect = "move";
-              const rect = e.currentTarget.getBoundingClientRect();
-              const side = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+              if (threadDrop) setThreadDrop(null);
               if (dropTarget?.id !== g.id || dropTarget.side !== side) setDropTarget({ id: g.id, side });
             }}
             onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTarget(null); }}
             onDrop={e => {
-              if (!dragged || !layout.pins.includes(dragged) || !g.pinned || dragged === g.id) return;
+              const side = reorderSide(e, e.currentTarget, g.id);
+              if (!dragged || !side) return;
               e.preventDefault();
-              const rect = e.currentTarget.getBoundingClientRect();
-              const side = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+              e.stopPropagation();
               void write(rpc.call("move", { id: dragged, target: g.id, side }));
               endDrag();
             }}>
             {dropTarget?.id === g.id && <span aria-hidden="true" className={"pointer-events-none absolute inset-x-1 h-px bg-foreground " +
               (dropTarget.side === "before" ? "top-0" : "bottom-0")} />}
-            {editingProject === g.id ? <NameEditor name={g.name} label="Project name" title="Rename project"
-              onSave={name => sdk.projects.update({ projectId: g.id, name })} onDone={() => {
+            {editingProject === g.id ? <NameEditor name={g.name} label={self ? "Thread group name" : "Project name"} title={"Rename " + noun} maxLength={self && 100}
+              onSave={name => self ? sdk.threadSections.update({ id: g.id, name }) : sdk.projects.update({ projectId: g.id, name })} onDone={() => {
               setEditingProject(current => current === g.id ? null : current);
-              requestAnimationFrame(() => sidebar.current?.querySelector<HTMLButtonElement>(`[data-project-drop="${CSS.escape(g.id)}"] > button`)?.focus({ preventScroll: true }));
+              requestAnimationFrame(() => sidebar.current?.querySelector<HTMLButtonElement>(`[data-container="${CSS.escape(g.id)}"] > button`)?.focus({ preventScroll: true }));
             }} /> : <>
-            <button type="button" draggable={g.id !== personalId || g.pinned} title={g.pinned ? "Drag to reorder pinned projects" : undefined}
+            <button type="button" draggable={g.id !== personalId || g.pinned} title={g.pinned ? "Drag to reorder pinned projects and groups" : self && "Thread group · " + g.name}
               onDragStart={e => {
                 e.dataTransfer.setData("text/plain", g.name);
                 e.dataTransfer.effectAllowed = "move";
                 setDragged(g.id);
+                if (self) setMoving({ kind: "group", group: self });
               }}
-              aria-description={g.rows.length + (g.rows.length === 1 ? " thread" : " threads")}
+              aria-description={(self ? "Thread group, " : "") + g.rows.length + (g.rows.length === 1 ? " thread" : " threads")}
               onDragEnd={endDrag} onClick={() => toggle(g.id)} aria-expanded={!projectCollapsed}
               className={"flex min-h-8 min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md pl-0.5 pr-1 text-left text-[13px] font-medium hover:text-foreground pointer-coarse:min-h-11 max-md:min-h-11 pointer-coarse:text-sm max-md:text-sm " + focusRing}>
               <Icon name={projectCollapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
-              <ProjectMark name={g.name} appearance={layout.appearances?.[g.id]} />
+              <ProjectMark name={g.name} appearance={layout.appearances[g.id]} group={g.isGroup} />
               <span className={"truncate " + (g.rows.some(t => t.id === activeThreadId) ? "font-semibold text-primary" : "text-sidebar-foreground")}>{g.name}</span>
               {!!g.rows.length && <span aria-hidden className="shrink-0 text-[11px] font-normal tabular-nums text-muted-foreground opacity-0 group-hover/ps-row:opacity-100 group-has-[:focus-visible]/ps-row:opacity-100 pointer-coarse:opacity-100">{g.rows.length}</span>}
               {projectCollapsed && <GroupStatus rows={g.rows} />}
             </button>
             <div className={rowActions + " pointer-coarse:w-auto max-md:w-auto pointer-coarse:pointer-events-auto max-md:pointer-events-auto pointer-coarse:opacity-100 max-md:opacity-100"}>
             <button aria-label={"New thread in " + g.name} title="New thread" className={smallButton}
-              onClick={() => { nav.toCompose({ projectId: g.id }); onNavigate(); }}><Icon name="Plus" className="size-3.5" /></button>
-            <Options label={g.name + " project options"} icon="MoreHorizontal" choices={[...choices, ...(g.pinned ?
+              onClick={() => { if (self) composeIn(self, g.rows); else { nav.toCompose({ projectId: g.id, placement: { sectionId: null, pinned: false } }); onNavigate(); } }}><Icon name="Plus" className="size-3.5" /></button>
+            <Options label={g.name + " " + noun + " options"} icon="MoreHorizontal" choices={[...choices, ...(g.pinned ?
               (["up", "down"] as const).map(direction => {
                 const target = groups[index + (direction === "up" ? -1 : 1)];
                 return { label: "Move " + direction, disabled: !target?.pinned,
@@ -925,26 +967,30 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
             </>}
           </div>
           {!projectCollapsed && <Branch depth={0}>
-            {editingFolder?.projectId === g.id && !editingFolder.folder && <div className="flex pl-5">
+            {editingGroup?.projectId === g.id && !editingGroup.group && <div className="flex pl-5">
               <NameEditor name="" label="Thread group name" title="New thread group" maxLength={100}
-                onSave={async name => { await rpc.call("createFolder", { projectId: g.id, name }); await refresh(); }}
-                onDone={() => setEditingFolder(null)} />
+                onSave={name => createGroup(name, g.id)}
+                onDone={() => setEditingGroup(null)} />
             </div>}
             {g.folderGroups.map(item => {
-              const key = folderKey(item.id);
+              const key = groupKey(item.id);
               const collapsed = folded.has(key);
-              const editing = editingFolder?.folder?.id === item.id;
+              const editing = editingGroup?.group?.id === item.id;
               return <div key={item.id}>
-                <div data-work-folder-drop={item.id}
+                <div data-group-drop={item.id}
                   className={"group/ps-row flex items-center rounded-md " +
-                    (threadDrop?.kind === "workFolder" && threadDrop.id === item.id ? "ring-1 ring-inset ring-ring" : "")}>
+                    (threadDrop?.kind === "group" && threadDrop.id === item.id ? "ring-1 ring-inset ring-ring" : "")}>
                   {editing ? <NameEditor name={item.name} label="Thread group name" title="Rename thread group" maxLength={100}
-                    onSave={async name => { await rpc.call("renameFolder", { id: item.id, name }); await refresh(); }}
-                    onDone={() => setEditingFolder(null)} /> : <>
-                    <button type="button" aria-expanded={!collapsed} onClick={() => toggle(key)} title={"Thread group · " + item.name} aria-description="Thread group" style={{ paddingLeft: 18 }}
+                    onSave={name => sdk.threadSections.update({ id: item.id, name })}
+                    onDone={() => setEditingGroup(null)} /> : <>
+                    <button type="button" draggable onDragStart={e => {
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("application/x-bb-project-sidebar-group", item.id);
+                      setMoving({ kind: "group", group: item });
+                    }} aria-expanded={!collapsed} onClick={() => toggle(key)} title={"Thread group · " + item.name} aria-description="Thread group" style={{ paddingLeft: 18 }}
                       className={"flex min-h-7 min-w-0 flex-1 items-center gap-1 rounded-md pr-2 text-left text-xs font-medium text-sidebar-foreground hover:bg-sidebar-accent pointer-coarse:min-h-11 max-md:min-h-11 " + focusRing}>
                       <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
-                      <Icon name="GridView" className="size-3.5 shrink-0" />
+                      <ProjectMark small group name={item.name} appearance={layout.appearances[item.id]} />
                       <span className="truncate">{item.name}</span>
                       {collapsed && <GroupStatus rows={threadsUnder(item.roots, g.children)} />}
                     </button>
@@ -953,13 +999,13 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
                       <button type="button" aria-label={"New thread in " + item.name} title="New thread" className={smallButton}
                         onClick={() => {
                           updateFold(next => next.delete(key));
-                          nav.toPluginPanel(folderComposePath, { subPath: item.id });
-                          onNavigate();
+                          composeIn(item, g.rows);
                         }}><Icon name="Plus" className="size-3.5" /></button>
                       <Options label={item.name + " thread group options"} icon="MoreHorizontal" choices={[
-                        { label: "Rename thread group…", run: () => setEditingFolder({ projectId: g.id, folder: item }) },
-                        { label: "Remove thread group", run: () => void write(rpc.call("removeFolder", { id: item.id }),
-                          () => updateFold(next => next.delete(key))) },
+                        { label: "Thread group appearance…", run: () => setAppearanceItem({ id: item.id, name: item.name, group: true }) },
+                        { label: "Rename thread group…", run: () => setEditingGroup({ projectId: g.id, group: item }) },
+                        { label: "Move to top level", run: () => placeGroup(item, null) },
+                        { label: "Remove thread group", run: () => removeGroup(item.id) },
                       ]} />
                     </div>
                   </>}
@@ -967,13 +1013,16 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
                 {!collapsed && <Branch depth={1}>{drawSiblings(item.roots, null, 1, item.id)}</Branch>}
               </div>;
             })}
-            {drawSiblings(g.roots, null, 0)}
+            {drawSiblings(g.roots, null, 0, self?.id)}
           </Branch>}
         </section>;
       })}
-      {movingThread && projects.filter(p => view.includes(p.id) && !groups.some(g => p.id === g.id)).map(p =>
+      {(movingThread || moving?.kind === "group") && projects.filter(p => view.includes(p.id) && !groups.some(g => p.id === g.id)).map(p =>
         <div key={p.id} data-project-drop={p.id} className={"rounded px-2 py-1.5 text-xs text-muted-foreground " +
           (threadDrop?.id === p.id ? "ring-1 ring-inset ring-ring" : "")}>{p.name}</div>)}
+      {moving?.kind === "group" && moving.group.projectId && <div data-project-drop={topLevel}
+        className={"sticky bottom-0 rounded-md border border-dashed border-border bg-sidebar px-2 py-2 text-center text-xs text-muted-foreground " +
+          (threadDrop?.id === topLevel ? "ring-1 ring-inset ring-ring" : "")}>Move to top level</div>}
     </div>
     {error && <button type="button" onClick={refresh} className={"shrink-0 rounded-md px-3 py-2 text-left text-xs text-muted-foreground hover:bg-sidebar-accent " + focusRing}>
       Couldn’t refresh. Retry
@@ -998,10 +1047,5 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
 }
 
 export default definePluginApp(app => {
-  const folderPanel = {
-    id: folderComposePath, path: folderComposePath, title: "New thread in group", icon: "Plus" as const,
-    component: FolderCompose, experimental_hideFromNavigation: true,
-  };
-  app.slots.navPanel(folderPanel);
   app.slots.experimental_threadList({ id: "projects", title: "Project Sidebar", description: "Stable project groups with snooze and attention counts.", component: Sidebar });
 });

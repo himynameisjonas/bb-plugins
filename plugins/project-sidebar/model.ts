@@ -1,6 +1,6 @@
 import type { PluginSidebarThread, PluginSidebarProject } from "@get-bb/plugin-sdk/app";
 
-type Thread = Pick<PluginSidebarThread, "id" | "projectId" | "parentThreadId" | "createdAt" | "isArchived" | "isHidden" | "hasPendingInteraction" | "status" | "queuedWork">;
+type Thread = Pick<PluginSidebarThread, "id" | "projectId" | "parentThreadId" | "createdAt" | "isArchived" | "isHidden" | "hasPendingInteraction" | "status" | "queuedWork" | "sectionId">;
 type Project = Pick<PluginSidebarProject, "id" | "name">;
 
 export function threadAge(lastMessageAt: number, now: number) {
@@ -46,16 +46,24 @@ export function workingFamilies<T extends FamilyThread>(rows: readonly T[], work
   return working;
 }
 
-export type WorkFolder = { id: string; projectId: string; name: string };
-export type Placement = { folder: string | null; project: string; parent: string | null; position: number; workFolderId?: string };
+// `projectId` is null when the group sits at the top level.
+export type ThreadGroup = { id: string; projectId: string | null; name: string };
+// `project` is the list that `position` belongs to: a thread group when the thread is in one, otherwise a project.
+export type Placement = { folder: string | null; project: string; parent: string | null; position: number };
 export type Placements = Record<string, Placement>;
-export type Drop = { kind: "project" | "workFolder"; id: string } | { kind: "before" | "after" | "inside"; id: string };
+export type Drop = { kind: "project" | "group" | "before" | "after" | "inside"; id: string };
 
-export function threadIndex<T extends Thread>(projects: readonly Project[], threads: readonly T[], placements: Placements, workFolders: readonly WorkFolder[] = []) {
+export function threadGroups(sections: readonly { id: string; name: string }[], homes: Record<string, string>): ThreadGroup[] {
+  return sections.map(({ id, name }) => ({ id, name, projectId: homes[id] ?? null }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+export function threadIndex<T extends Thread>(projects: readonly Project[], threads: readonly T[], placements: Placements, threadGroups: readonly ThreadGroup[] = []) {
   const live = threads.filter(t => !t.isArchived && !t.isHidden);
   const byId = new Map(live.map(t => [t.id, t]));
   const projectIds = new Set(projects.map(p => p.id));
-  const workFoldersById = new Map(workFolders.map(item => [item.id, item]));
+  const groups = threadGroups.map(group => group.projectId && !projectIds.has(group.projectId) ? { ...group, projectId: null } : group);
+  const groupsById = new Map(groups.map(group => [group.id, group]));
   const roots = new Map<string, T>();
   function rootOf(t: T): T {
     const path = new Set<string>();
@@ -69,22 +77,22 @@ export function threadIndex<T extends Thread>(projects: readonly Project[], thre
     for (const id of path) roots.set(id, top);
     return top;
   }
+  function group(t: T) {
+    return groupsById.get(rootOf(t).sectionId ?? "");
+  }
   function folder(t: T): string {
+    const filed = group(t);
+    if (filed) return filed.projectId ?? filed.id;
     const root = rootOf(t);
     const saved = placements[root.id]?.folder;
     return saved && projectIds.has(saved) ? saved : root.projectId;
   }
+  const listOf = (t: T) => group(t)?.id ?? folder(t);
   function position(t: T, parent: string | null) {
     const saved = placements[t.id];
-    return saved?.project === folder(t) && saved.parent === parent ? saved.position : -t.createdAt;
+    return saved?.parent === parent && (parent || saved.project === listOf(t)) ? saved.position : -t.createdAt;
   }
-  function workFolder(t: T) {
-    const project = folder(t);
-    const id = placements[rootOf(t).id]?.workFolderId;
-    const saved = id ? workFoldersById.get(id) : undefined;
-    return saved?.projectId === project ? saved : undefined;
-  }
-  return { live, byId, folder, position, workFolder, rootOf };
+  return { live, byId, folder, position, group, groups, listOf, rootOf };
 }
 
 export function wouldCycle(id: string, parent: string | null, byId: ReadonlyMap<string, {parentThreadId: string | null}>) {
@@ -119,10 +127,12 @@ export function snoozedSubtrees(threads: readonly Thread[], snoozes: Record<stri
 }
 
 export function groupProjects<T extends Thread>(projects: readonly Project[], threads: readonly T[],
-  pins: string[], snoozes: Record<string, number>, now: number, placements: Placements = {}, workFolders: readonly WorkFolder[] = []) {
-  const index = threadIndex(projects, threads, placements, workFolders);
-  const foldersByProject = new Map<string, WorkFolder[]>();
-  for (const folder of workFolders) {
+  pins: string[], snoozes: Record<string, number>, now: number, placements: Placements = {}, threadGroups: readonly ThreadGroup[] = []) {
+  const index = threadIndex(projects, threads, placements, threadGroups);
+  const foldersByProject = new Map<string, ThreadGroup[]>();
+  const containers = projects.map(({ id, name }) => ({ id, name, isGroup: false }));
+  for (const folder of index.groups) {
+    if (!folder.projectId) { containers.push({ id: folder.id, name: folder.name, isGroup: true }); continue; }
     const items = foldersByProject.get(folder.projectId) ?? [];
     items.push(folder);
     foldersByProject.set(folder.projectId, items);
@@ -141,7 +151,7 @@ export function groupProjects<T extends Thread>(projects: readonly Project[], th
     visible.set(project, rows);
   }
   const rank = new Map(pins.map((id, index) => [id, index]));
-  const groups = projects.filter(p => visible.has(p.id) || rank.has(p.id) || foldersByProject.has(p.id)).map(project => {
+  const groups = containers.filter(p => p.isGroup || visible.has(p.id) || rank.has(p.id) || foldersByProject.has(p.id)).map(project => {
     const rows = (visible.get(project.id) ?? []).sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
     const children = new Map<string, T[]>();
     const ids = new Set(rows.map(t => t.id));
@@ -161,16 +171,16 @@ export function groupProjects<T extends Thread>(projects: readonly Project[], th
     const folderGroups = (foldersByProject.get(project.id) ?? []).map(folder => ({ ...folder, roots: [] as T[] }));
     const byFolder = new Map(folderGroups.map(folder => [folder.id, folder]));
     const unfiled = roots.filter(root => {
-      const group = byFolder.get(index.workFolder(root)?.id ?? "");
+      const group = byFolder.get(index.group(root)?.id ?? "");
       if (!group) return true;
       group.roots.push(root);
       return false;
     });
     return { ...project, rows, roots: unfiled, folderGroups, children, waiting: rows.filter(blocked), pinned: rank.has(project.id) };
   }).sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity)
-    || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    || Number(b.isGroup) - Number(a.isGroup) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   asleep.sort((a, b) => snoozes[a.id] - snoozes[b.id] || a.id.localeCompare(b.id));
-  return { groups, asleep, rootOf: index.rootOf, folder: index.folder, workFolder: index.workFolder };
+  return { groups, asleep, rootOf: index.rootOf, folder: index.folder, groupFor: index.group, threadGroups: index.groups };
 }
 
 type Workspace = Pick<NonNullable<PluginSidebarThread["environment"]>, "id" | "name" | "branchName" | "path" | "isWorktree">;
@@ -249,7 +259,18 @@ export function waitingUnder<T extends Thread>(roots: T[], children: Map<string,
 
 export const projectColors = ["Violet", "Blue", "Teal", "Green", "Rose", "Orange", "Indigo", "Slate"] as const;
 export const projectIcons = ["GitBranch", "Code", "Terminal", "Globe", "Cloud", "Folder", "Bot", "Bug", "Layers", "Star", "Home"] as const;
-export const letterPair = /^\p{L}{2}$/u;
+// The v flag matches whole emoji, such as flags and families. TypeScript only allows it in a literal from ES2024.
+const emoji = new RegExp("^\\p{RGI_Emoji}$", "v");
+export const markPattern = new RegExp("^(?:\\p{L}{2}|\\p{RGI_Emoji})$", "v");
+export const isEmoji = (text: string) => emoji.test(text);
+
+// A new emoji replaces what was there, and typing after an emoji replaces the emoji.
+export function markText(typed: string, current = "") {
+  const parts = Array.from(new Intl.Segmenter().segment(typed.normalize("NFC")), part => part.segment);
+  const added = isEmoji(current) ? parts.filter(part => part !== current) : parts;
+  if (parts.length && !added.length) return current;
+  return added.filter(isEmoji).at(-1) ?? added.slice(0, 2).join("");
+}
 export type ProjectAppearance = {
   letters?: string;
   color: typeof projectColors[number] | null;
