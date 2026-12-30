@@ -60,21 +60,23 @@ function initial(name: string) {
   return Array.from(name.trim())[0]?.toUpperCase();
 }
 
-function ProjectMark({ name, appearance = automatic, small }: { name: string; appearance?: ProjectAppearance; small?: boolean }) {
+function ProjectMark({ name, appearance = automatic, small, group }: { name: string; appearance?: ProjectAppearance; small?: boolean; group?: boolean }) {
+  const icon = appearance.icon ?? (group ? "GridView" : null);
   const hue = Array.from(name).reduce((h, c) => (h * 31 + c.codePointAt(0)!) % 360, 0);
   const color = appearance.color ? palette[appearance.color] : "hsl(" + hue + " 64% 52%)";
   return <span aria-hidden className={"flex shrink-0 items-center justify-center font-semibold " + (small ? "size-4 rounded text-[9px]" : "size-5 rounded-md text-[11px]")}
     style={{ backgroundColor: `color-mix(in srgb, ${color} 15%, transparent)`,
       color: `color-mix(in srgb, ${color} 40%, var(--foreground))` }}>
     {appearance.letters && letterPair.test(appearance.letters) ? <span className={(small ? "text-[8px]" : "text-[9px]") + " leading-none tracking-tight"}>{appearance.letters}</span>
-      : appearance.icon ? <Icon name={appearance.icon} className={small ? "size-3" : "size-3.5"} /> : initial(name)}
+      : icon ? <Icon name={icon} className={small ? "size-3" : "size-3.5"} /> : initial(name)}
   </span>;
 }
 
-function AppearancePicker({ name, value = automatic, save, close }: {
-  name: string; value?: ProjectAppearance; save: (next: ProjectAppearance) => Promise<void>; close: () => void;
+function AppearancePicker({ name, group, value = automatic, save, close }: {
+  name: string; group?: boolean; value?: ProjectAppearance; save: (next: ProjectAppearance) => Promise<void>; close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const title = group ? "Thread group appearance" : "Project appearance";
   const [draft, setDraft] = useState(value);
   const invalidLetters = !!draft.letters && !letterPair.test(draft.letters);
   const [saving, setSaving] = useState(false);
@@ -96,12 +98,12 @@ function AppearancePicker({ name, value = automatic, save, close }: {
     }
   }
   const option = "flex min-h-9 items-center justify-center rounded-md hover:bg-accent aria-pressed:bg-state-active aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-primary " + focusRing;
-  return <dialog ref={dialog} aria-label="Project appearance" onCancel={e => saving ? e.preventDefault() : close()}
+  return <dialog ref={dialog} aria-label={title} onCancel={e => saving ? e.preventDefault() : close()}
     className="fixed inset-0 m-auto max-h-[90dvh] w-80 max-w-[94vw] overflow-y-auto rounded-xl bg-popover p-4 text-popover-foreground shadow-lg backdrop:bg-black/40">
     <form onSubmit={e => { e.preventDefault(); void submit(); }}>
-      <h2 className="text-sm font-semibold">Project appearance</h2>
+      <h2 className="text-sm font-semibold">{title}</h2>
       <div className="my-3 flex items-center gap-2 rounded-md bg-sidebar-accent px-2 py-2 text-sm font-medium">
-        <ProjectMark name={name} appearance={draft} /><span className="truncate" title={name}>{name}</span>
+        <ProjectMark name={name} appearance={draft} group={group} /><span className="truncate" title={name}>{name}</span>
       </div>
       <fieldset disabled={saving}>
         <legend className="mb-1 text-xs font-medium text-muted-foreground">Color</legend>
@@ -118,10 +120,10 @@ function AppearancePicker({ name, value = automatic, save, close }: {
         <legend className="mb-1 text-xs font-medium text-muted-foreground">Icon</legend>
         <div className="grid grid-cols-6 gap-1">
           {[null, ...projectIcons].map(icon => {
-            const label = icon === "GitBranch" ? "Git branch" : icon ?? "Project initial";
+            const label = icon === "GitBranch" ? "Git branch" : icon ?? (group ? "Group icon" : "Project initial");
             return <button key={label} type="button" title={label} aria-label={label} aria-pressed={!draft.letters && draft.icon === icon}
               className={option} onClick={() => setDraft({ color: draft.color, icon })}>
-              {icon ? <Icon name={icon} className="size-4" /> : initial(name)}
+              {icon ? <Icon name={icon} className="size-4" /> : group ? <Icon name="GridView" className="size-4" /> : initial(name)}
             </button>;
           })}
         </div>
@@ -569,7 +571,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
   const movingThread = moving?.kind === "thread" ? moving.id : null;
   const [threadDrop, setThreadDrop] = useState<Drop | null>(null);
   function endDrag() { setDragged(null); setDropTarget(null); setMoving(null); setThreadDrop(null); }
-  const [appearanceProject, setAppearanceProject] = useState<string | null>(null);
+  const [appearanceItem, setAppearanceItem] = useState<{ id: string; name: string; group: boolean } | null>(null);
   const [editingProject, setEditingProject] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<{ projectId: string | null; group?: ThreadGroup } | null>(null);
   const [drawer, setDrawer] = useState(false);
@@ -803,6 +805,11 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
       setMoving(null);
       setThreadDrop(null);
     }}>
+    {appearanceItem && <AppearancePicker name={appearanceItem.name} group={appearanceItem.group} value={layout.appearances[appearanceItem.id]}
+      close={() => setAppearanceItem(null)} save={async appearance => {
+        await rpc.call("setAppearance", { projectId: appearanceItem.id, appearance });
+        await refresh();
+      }} />}
     <div className="mx-2 flex min-h-11 shrink-0 items-center gap-2 border-b border-border px-2">
       <span className="min-w-0 flex-1 truncate text-sm font-semibold">Threads</span>
       {!!waiting.length && <ThreadPicker waiting rows={waiting} project={projectName} jump={jump} next={nextWaiting} now={now} />}
@@ -880,13 +887,14 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
         }
         const noun = self ? "thread group" : "project";
         const choices = [
-          ...(self ? [{ label: "Rename thread group", run: () => setEditingProject(g.id) },
+          ...(self ? [{ label: "Thread group appearance…", run: () => setAppearanceItem({ id: g.id, name: g.name, group: true }) },
+            { label: "Rename thread group", run: () => setEditingProject(g.id) },
             { label: "Move into project", run: () => {}, choices: projects.map(p => ({ label: p.name, run: () => placeGroup(self, p.id) })) }] : []),
           ...layout.projectGroups.filter(tab => g.id !== personalId && tab.id !== view.groupOf(g.id)).map(tab => ({
             label: "Move to “" + tab.name + "”", run: () => assign(g.id, tab.id),
           })),
           ...(self ? [] : [
-            { label: "Project appearance…", run: () => setAppearanceProject(g.id) },
+            { label: "Project appearance…", run: () => setAppearanceItem({ id: g.id, name: g.name, group: false }) },
             { label: "Rename project", run: () => setEditingProject(g.id) },
             { label: "New thread group…", run: () => {
               updateFold(next => next.delete(g.id));
@@ -897,11 +905,6 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
           ...(self ? [{ label: "Remove thread group", run: () => removeGroup(g.id) }] : []),
         ];
         return <section key={g.id} aria-label={g.name} className="group/project mb-1 last:mb-0">
-          {appearanceProject === g.id && <AppearancePicker name={g.name} value={layout.appearances?.[g.id]}
-            close={() => setAppearanceProject(null)} save={async appearance => {
-              await rpc.call("setAppearance", { projectId: g.id, appearance });
-              await refresh();
-            }} />}
           <div data-project-controls="" data-container={g.id} data-project-drop={self ? undefined : g.id} data-group-drop={self?.id} className={"group/ps-row relative flex min-h-9 items-center rounded-md px-0.5 pointer-coarse:min-h-11 max-md:min-h-11 " +
             (threadDrop?.id === g.id ? "ring-1 ring-inset ring-ring" : "")}
             onDragOver={e => {
@@ -940,7 +943,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
               onDragEnd={endDrag} onClick={() => toggle(g.id)} aria-expanded={!projectCollapsed}
               className={"flex min-h-8 min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md pl-0.5 pr-1 text-left text-[13px] font-medium hover:text-foreground pointer-coarse:min-h-11 max-md:min-h-11 pointer-coarse:text-sm max-md:text-sm " + focusRing}>
               <Icon name={projectCollapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
-              {self ? <Icon name="GridView" className="size-4 shrink-0" /> : <ProjectMark name={g.name} appearance={layout.appearances?.[g.id]} />}
+              <ProjectMark name={g.name} appearance={layout.appearances[g.id]} group={g.isGroup} />
               <span className={"truncate " + (g.rows.some(t => t.id === activeThreadId) ? "font-semibold text-primary" : "text-sidebar-foreground")}>{g.name}</span>
               {!!g.rows.length && <span aria-hidden className="shrink-0 text-[11px] font-normal tabular-nums text-muted-foreground opacity-0 group-hover/ps-row:opacity-100 group-has-[:focus-visible]/ps-row:opacity-100 pointer-coarse:opacity-100">{g.rows.length}</span>}
               {projectCollapsed && <GroupStatus rows={g.rows} />}
@@ -984,7 +987,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
                     }} aria-expanded={!collapsed} onClick={() => toggle(key)} title={"Thread group · " + item.name} aria-description="Thread group" style={{ paddingLeft: 18 }}
                       className={"flex min-h-7 min-w-0 flex-1 items-center gap-1 rounded-md pr-2 text-left text-xs font-medium text-sidebar-foreground hover:bg-sidebar-accent pointer-coarse:min-h-11 max-md:min-h-11 " + focusRing}>
                       <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
-                      <Icon name="GridView" className="size-3.5 shrink-0" />
+                      <ProjectMark small group name={item.name} appearance={layout.appearances[item.id]} />
                       <span className="truncate">{item.name}</span>
                       {collapsed && <GroupStatus rows={threadsUnder(item.roots, g.children)} />}
                     </button>
@@ -996,6 +999,7 @@ function Sidebar({ activeThreadId, onNavigate }: PluginThreadListProps) {
                           composeIn(item, g.rows);
                         }}><Icon name="Plus" className="size-3.5" /></button>
                       <Options label={item.name + " thread group options"} icon="MoreHorizontal" choices={[
+                        { label: "Thread group appearance…", run: () => setAppearanceItem({ id: item.id, name: item.name, group: true }) },
                         { label: "Rename thread group…", run: () => setEditingGroup({ projectId: g.id, group: item }) },
                         { label: "Move to top level", run: () => placeGroup(item, null) },
                         { label: "Remove thread group", run: () => removeGroup(item.id) },

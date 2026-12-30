@@ -394,9 +394,9 @@ export default function plugin(bb: BbPluginApi) {
     },
     wake: ({ id, until }) => wakeUnread(id, until),
     setAppearance: ({ projectId, appearance: { color, icon, letters } }) => queueLayoutChange(async () => {
-      const snapshot = await bb.sdk.projects.sidebarBootstrap();
-      if (![snapshot.personalProject, ...snapshot.projects].some(project => project.id === projectId))
-        throw new Error("This project is no longer available.");
+      const { personalProject, projects, sections } = await bb.sdk.projects.sidebarBootstrap();
+      if (![personalProject, ...projects, ...sections].some(item => item.id === projectId))
+        throw new Error("This project or thread group is no longer available.");
       if (color === null && icon === null && !letters) {
         db.prepare("DELETE FROM project_appearance WHERE projectId = ?").run(projectId);
       } else {

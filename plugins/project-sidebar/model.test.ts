@@ -357,6 +357,7 @@ test("a top-level group mixes projects, keeps its order when moved and stays on 
   let view = fake.view(await layout());
   assert.deepEqual(view.groups.map(g => [g.id, g.isGroup, g.roots.map(t => t.id)]), [[id, true, ["one", "two"]]]);
   assert.deepEqual(view.groups[0].children.get("one")?.map(t => t.id), ["reply"]);
+  await call("setAppearance", { projectId: id, appearance: { color: "Teal", icon: null, letters: "Ze" } });
   await place("beta");
   view = fake.view(await layout());
   assert.deepEqual(view.groups.map(g => g.id), ["beta"]);
@@ -367,6 +368,7 @@ test("a top-level group mixes projects, keeps its order when moved and stays on 
   const data = await layout();
   view = fake.view(data);
   assert.deepEqual(view.groups[0].roots.map(t => t.id), ["one", "two"]);
+  assert.deepEqual(data.appearances, { [id]: { color: "Teal", icon: null, letters: "Ze" } });
   assert.equal(projectView(view, data.projectGroups, "work").groupOf(id), "private");
   assert.deepEqual(projectView(view, data.projectGroups, "work").groups, []);
   await call("assignProject", { projectId: id, groupId: "work" });
