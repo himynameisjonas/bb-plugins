@@ -18,17 +18,21 @@ Choose **Rename project** from its header menu to edit the BB project name. Pres
 
 Choose **Project appearance…** from the project header menu to preview a color and icon. **Auto** keeps the generated color and the initial button uses the first letter of the project name. Enter a pair such as **TT** or **Pi** in **Two letters** to replace the icon. Letter case is preserved. Choose **Reset to automatic** to restore both defaults, then **Save** to apply. These choices follow the project ID across renames and devices connected to this BB server.
 
-Choose **New thread group…** from the project menu to organize related threads across workspaces. The grid icon marks a group you created. Drag a top-level thread onto the group or choose **Move to group** from its context menu. Child threads follow and every thread keeps its workspace. Use **+** to start a thread in the group. Click the heading to collapse it. Drop a thread on the project header or choose **Remove from group** to return it to the project list. Removing a group keeps its threads.
+Use thread groups to organize related threads across projects and workspaces. A group sits at the top level next to your projects or inside one project. Use the grid button beside **Threads** to make a top-level group, or **New thread group…** in a project menu to make one there. Drag the group heading onto the middle of a project header to put it inside. Drag it to **Move to top level** to take it out. Both moves are also in the group menu.
 
-You can also drag a shared workspace heading onto a group in the same project, or choose a destination from the workspace heading’s menu. This moves the heading and the threads it currently shows. Drop it back on the project header or choose **Remove from group** to move the workspace back.
+A group can hold threads from any project. A small project mark shows where a thread runs when that differs from the project the group sits in. Top-level groups can be pinned, reordered and moved between Work and Private like projects. Their threads follow the group’s tab. Unpinned groups come before unpinned projects.
+
+Drag a thread onto the group or choose **Move to group** from its context menu. Child threads follow and every thread keeps its workspace. Use **+** to start a thread in the group. It suggests the project of the group’s newest thread. Click the heading to collapse it. Choose **Remove from group** to return a thread to the project the group sits in, or to its own project if the group is at the top level. Removing a group keeps its threads.
+
+You can also drag a shared workspace heading onto a group, or choose a destination from the workspace heading’s menu. This moves the heading and the threads it currently shows. Drop it back on the project header or choose **Remove from group** to move the workspace back.
 
 Thread groups are BB thread sections, so `bb thread section list` shows their IDs and `bb thread spawn --section <id>` starts a thread in one. Group names are unique across BB. The plugin stores which project a group sits in. Groups made before this change move to sections the first time the sidebar loads. If a name is taken, the group gets its project name as a suffix.
 
 `bb plugin rpc call project-sidebar <method> --input-file <path>` accepts these JSON arguments:
 
-- `placeGroup` takes `{ "groupId": "sec_…", "projectId": "proj_…" }`.
+- `placeGroup` takes `{ "groupId": "sec_…", "projectId": "proj_…" }`. Use `null` for the top level.
 - `moveThread` takes `{ "id": "<thread ID>", "drop": { "kind": "group", "id": "sec_…" } }`.
-- `moveWorkspace` takes `{ "projectId": "proj_…", "environmentId": "<workspace ID>", "sourceGroupId": null, "destinationGroupId": "sec_…" }`. Use `null` for the project’s main list.
+- `moveWorkspace` takes `{ "environmentId": "<workspace ID>", "from": "<group or project ID>", "toGroupId": "sec_…" }`. Use `null` as `toGroupId` to leave the group.
 
 Two or more visible sibling threads in the same BB environment share a collapsible workspace heading, including across agent providers. Shared jj workspaces, Git worktrees and Git checkouts get a heading. Threads in ordinary directories appear directly under their project. A branch icon distinguishes these headings from thread groups. The heading uses the first workspace name, branch, or directory name that differs from the project. Otherwise it reads **Shared workspace**. Hover to see the full path. A lone thread stays directly in the list. Workspace headings follow the existing project and parent hierarchy.
 

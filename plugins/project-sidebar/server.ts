@@ -15,7 +15,7 @@ const drop = z.object({ kind: z.enum(["project", "group", "before", "after", "in
 const groupId = z.enum(["work", "private"]);
 const projectGroup = z.object({ id: groupId, name: z.string(), projectIds: z.array(id) });
 const workspaceMove = z.object({
-  projectId: id, environmentId: id, sourceGroupId: id.nullable(), destinationGroupId: id.nullable(),
+  environmentId: id, from: id, toGroupId: id.nullable(),
 });
 export const contract = defineRpcContract({
   layout: { input: z.null(), output: z.object({
@@ -26,7 +26,7 @@ export const contract = defineRpcContract({
   }) },
   assignPersonalThread: { input: z.object({ threadId: id, groupId }), output: z.null() },
   assignProject: { input: z.object({ projectId: id, groupId }), output: z.null() },
-  placeGroup: { input: z.object({ groupId: id, projectId: id }), output: z.null() },
+  placeGroup: { input: z.object({ groupId: id, projectId: id.nullable() }), output: z.null() },
   snooze: { input: z.object({ id, until: timestamp }), output: z.null() },
   wake: { input: z.object({ id, until: timestamp }), output: z.null() },
   setAppearance: { input: z.object({ projectId: id, appearance }), output: z.null() },
@@ -106,12 +106,9 @@ export default function plugin(bb: BbPluginApi) {
     const projects = await bb.sdk.projects.list({ includePersonal: true });
     const privateIds = new Set((db.prepare("SELECT projectId FROM project_membership WHERE groupId = 'private'").all() as { projectId: string }[])
       .map(row => row.projectId));
-    const work: string[] = [];
-    const personal: string[] = [];
-    for (const { id } of projects) (privateIds.has(id) ? personal : work).push(id);
     return [
-      { id: "work" as const, name: "Work", projectIds: work },
-      { id: "private" as const, name: "Private", projectIds: personal },
+      { id: "work" as const, name: "Work", projectIds: projects.map(p => p.id).filter(id => !privateIds.has(id)) },
+      { id: "private" as const, name: "Private", projectIds: [...privateIds] },
     ];
   }
   const pins = () => (db.prepare("SELECT id FROM pins ORDER BY position").all() as {id: string}[]).map(p => p.id);
@@ -177,21 +174,18 @@ export default function plugin(bb: BbPluginApi) {
     return { projects, sections: snapshot.sections, saved, groups, index, parked, displayedParent, personalId: snapshot.personalProject.id };
   }
   const putPlacement = db.prepare("INSERT OR REPLACE INTO thread_placement (id, folder, project, parent, position) VALUES (?, ?, ?, ?, ?)");
-  async function moveWorkspace({ projectId, environmentId, sourceGroupId, destinationGroupId }: z.infer<typeof workspaceMove>) {
-    if (sourceGroupId === destinationGroupId) return null;
-    const { projects, groups, index, parked, displayedParent } = await readThreadLayout();
-    if (!projects.some(p => p.id === projectId) || (destinationGroupId &&
-      !groups.some(group => group.id === destinationGroupId && group.projectId === projectId))) {
-      throw new Error("The project or destination group is no longer available.");
-    }
+  async function moveWorkspace({ environmentId, from, toGroupId }: z.infer<typeof workspaceMove>) {
+    if (from === toGroupId) return null;
+    const { groups, index, parked, displayedParent } = await readThreadLayout();
+    if (!groups.some(group => group.id === (toGroupId ?? from))) throw new Error("This thread group is no longer available.");
     const members = index.live.filter(t => t.environmentId === environmentId && !parked.has(t.id) &&
-      displayedParent(t) === null && index.folder(t) === projectId && (index.group(t)?.id ?? null) === sourceGroupId);
+      displayedParent(t) === null && index.listOf(t) === from);
     if (members.length < 2) throw new Error("This shared workspace heading is no longer available.");
-    await Promise.all(members.map(t => bb.sdk.threads.update({ threadId: t.id, sectionId: destinationGroupId })));
+    await Promise.all(members.map(t => bb.sdk.threads.update({ threadId: t.id, sectionId: toGroupId })));
     db.transaction(() => {
       for (const t of members) {
-        const filedProject = destinationGroupId || t.projectId === projectId ? null : projectId;
-        putPlacement.run(t.id, filedProject, destinationGroupId ?? projectId, null, index.position(t, null));
+        const project = index.group(t)?.projectId ?? t.projectId;
+        putPlacement.run(t.id, toGroupId || t.projectId === project ? null : project, toGroupId ?? project, null, index.position(t, null));
       }
     })();
     changed();
@@ -204,18 +198,16 @@ export default function plugin(bb: BbPluginApi) {
     const destinationGroup = drop.kind === "group" ? groups.find(group => group.id === drop.id) : undefined;
     const threadDestination = drop.kind === "before" || drop.kind === "after" || drop.kind === "inside";
     const project = drop.kind === "project" ? drop.id
-      : destinationGroup?.projectId ?? (threadDestination && target ? index.folder(target) : undefined);
-    if (!thread || !project || !projects.some(p => p.id === project) || target?.id === id)
+      : destinationGroup ? destinationGroup.projectId ?? destinationGroup.id
+      : threadDestination && target ? index.folder(target) : undefined;
+    if (!thread || !project || (drop.kind === "project" && !projects.some(p => p.id === project)) || target?.id === id)
       throw new Error("The thread or destination is no longer available.");
     if (parked.has(id) || (threadDestination && parked.has(drop.id))) throw new Error("The thread or destination is snoozed.");
-    if (destinationGroup && (thread.parentThreadId || index.folder(thread) !== project))
-      throw new Error("Move a top-level thread from the same project into this thread group.");
     const parent = drop.kind === "inside" ? drop.id : threadDestination ? displayedParent(target!) : null;
     if (wouldCycle(id, parent, index.byId)) throw new Error("A thread cannot be moved into its own family.");
     const groupId = destinationGroup?.id ?? (!parent && threadDestination && target ? index.group(target)?.id : undefined);
     const list = groupId ?? project;
-    const siblings = index.live.filter(t => t.id !== id && displayedParent(t) === parent && index.folder(t) === project
-      && (parent || index.group(t)?.id === groupId))
+    const siblings = index.live.filter(t => t.id !== id && displayedParent(t) === parent && (parent || index.listOf(t) === list))
       .sort((a, b) => index.position(a, parent) - index.position(b, parent) || a.id.localeCompare(b.id));
     const slot = drop.kind === "before" || drop.kind === "after"
       ? siblings.findIndex(t => t.id === drop.id) + Number(drop.kind === "after") : 0;
@@ -366,8 +358,8 @@ export default function plugin(bb: BbPluginApi) {
       return null;
     }),
     assignProject: ({ projectId, groupId }) => queueLayoutChange(async () => {
-      const projects = await bb.sdk.projects.list({ includePersonal: true });
-      if (!projects.some(project => project.id === projectId)) throw new Error("This project is no longer available.");
+      const { projects, sections } = await readThreadLayout();
+      if (![...projects, ...sections].some(item => item.id === projectId)) throw new Error("This project or thread group is no longer available.");
       db.prepare("INSERT OR REPLACE INTO project_membership VALUES (?, ?)").run(projectId, groupId);
       changed();
       return null;
@@ -376,9 +368,16 @@ export default function plugin(bb: BbPluginApi) {
     moveThread: ({ id, drop }) => queueLayoutChange(() => moveThread(id, drop)),
     placeGroup: ({ groupId, projectId }) => queueLayoutChange(async () => {
       const { projects, sections } = await readThreadLayout();
+      const home = groupHomes()[groupId];
       if (!sections.some(section => section.id === groupId)) throw new Error("This thread group is no longer available.");
-      if (!projects.some(project => project.id === projectId)) throw new Error("This project is no longer available.");
-      db.prepare("INSERT OR REPLACE INTO group_home VALUES (?, ?)").run(groupId, projectId);
+      if (projectId && !projects.some(project => project.id === projectId)) throw new Error("This project is no longer available.");
+      db.transaction(() => {
+        if (projectId) db.prepare("INSERT OR REPLACE INTO group_home VALUES (?, ?)").run(groupId, projectId);
+        else db.prepare("DELETE FROM group_home WHERE groupId = ?").run(groupId);
+        // A group that leaves its project stays on the same tab.
+        if (home && !projectId) db.prepare(`INSERT OR REPLACE INTO project_membership
+          VALUES (?, COALESCE((SELECT groupId FROM project_membership WHERE projectId = ?), 'work'))`).run(groupId, home);
+      })();
       changed();
       return null;
     }),

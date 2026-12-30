@@ -310,8 +310,6 @@ test("thread groups hold separate worktrees and their child threads through rena
   await assert.rejects(call("placeGroup", { groupId: id, projectId: "missing" }), /no longer available/);
   await call("placeGroup", { groupId: id, projectId: "beta" });
   assert.equal((await view()).groups[1].folderGroups[0].name, "Release");
-  await assert.rejects(move("other-project"), /same project/);
-  await assert.rejects(move("child"), /top-level/);
   await Promise.all([move("first"), move("second")]);
   await move("second", "after", "first");
   const grouped = (await view()).groups[1];
@@ -338,6 +336,45 @@ test("thread groups hold separate worktrees and their child threads through rena
   const restored = (await view()).groups[1];
   assert.deepEqual(restored.folderGroups, []);
   assert.deepEqual(restored.children.get("first")?.map(t => t.id), ["child"]);
+});
+
+test("a top-level group mixes projects, keeps its order when moved and stays on its tab", async t => {
+  const rows = [
+    { ...thread, id: "one" }, { ...thread, id: "reply", parentThreadId: "one" as string | null },
+    { ...thread, id: "two", projectId: "alpha", createdAt: 5 },
+  ];
+  const fake = fakeSections(rows as (typeof thread)[]);
+  const { bb, harness } = createFakePluginHost({ sdk: fake.sdk });
+  t.after(() => harness.dispose());
+  plugin(bb);
+  const call = harness.callRpc.bind(harness);
+  const layout = async () => await call("layout") as z.infer<typeof contract.layout.output>;
+  const { id } = await fake.sdk.threadSections.create({ name: "Zeppelin" });
+  const place = (projectId: string | null) => call("placeGroup", { groupId: id, projectId });
+  const move = (threadId: string, kind: string, target: string) => call("moveThread", { id: threadId, drop: { kind, id: target } });
+  await move("one", "group", id);
+  await move("two", "after", "one");
+  let view = fake.view(await layout());
+  assert.deepEqual(view.groups.map(g => [g.id, g.isGroup, g.roots.map(t => t.id)]), [[id, true, ["one", "two"]]]);
+  assert.deepEqual(view.groups[0].children.get("one")?.map(t => t.id), ["reply"]);
+  await place("beta");
+  view = fake.view(await layout());
+  assert.deepEqual(view.groups.map(g => g.id), ["beta"]);
+  assert.deepEqual(view.groups[0].folderGroups[0].roots.map(t => t.id), ["one", "two"]);
+  assert.equal(view.folder(rows[2]), "beta");
+  await call("assignProject", { projectId: "beta", groupId: "private" });
+  await place(null);
+  const data = await layout();
+  view = fake.view(data);
+  assert.deepEqual(view.groups[0].roots.map(t => t.id), ["one", "two"]);
+  assert.equal(projectView(view, data.projectGroups, "work").groupOf(id), "private");
+  assert.deepEqual(projectView(view, data.projectGroups, "work").groups, []);
+  await call("assignProject", { projectId: id, groupId: "work" });
+  assert.deepEqual(projectView(view, (await layout()).projectGroups, "work").groups.map(g => g.id), [id]);
+  await move("two", "project", "alpha");
+  assert.deepEqual(rows.map(t => t.sectionId), [id, null, null]);
+  const homeless = groupProjects(projects, rows as (typeof thread)[], ["alpha"], {}, 0, {}, [{ id, name: "Zeppelin", projectId: "deleted" }]);
+  assert.deepEqual(homeless.groups.map(g => g.id), ["alpha", id]);
 });
 
 test("old thread groups move to sections once, keep their order and continue after a failure", async t => {
@@ -398,14 +435,14 @@ test("moving a shared workspace heading files its visible roots together and pre
   }
   const id = await create("beta", "Release");
   const otherGroup = await create("beta", "Other work");
-  const outsideGroup = await create("alpha", "Outside");
   await call("moveThread", { id: "first", drop: { kind: "before", id: "second" } });
   await call("moveThread", { id: "separately-filed", drop: { kind: "group", id: otherGroup } });
   await call("snooze", { id: "parked", until: Date.now() + 60_000 });
-  const source = { projectId: "beta", environmentId: environment.id, sourceGroupId: null };
-  await assert.rejects(call("moveWorkspace", { ...source, destinationGroupId: outsideGroup }), /destination group/);
-  await call("moveWorkspace", { ...source, destinationGroupId: id });
-  await assert.rejects(call("moveWorkspace", { ...source, destinationGroupId: otherGroup }), /heading is no longer available/);
+  const source = { from: "beta", environmentId: environment.id };
+  await assert.rejects(call("moveWorkspace", { ...source, toGroupId: "missing" }), /no longer available/);
+  await assert.rejects(call("moveWorkspace", { ...source, toGroupId: null }), /no longer available/);
+  await call("moveWorkspace", { ...source, toGroupId: id });
+  await assert.rejects(call("moveWorkspace", { ...source, toGroupId: otherGroup }), /heading is no longer available/);
   const view = async () => {
     const data = await call("layout") as z.infer<typeof contract.layout.output>;
     return groupProjects(projects, rows as never as (typeof rows[number] & typeof thread)[], [], data.snoozes, Date.now(), data.placements, threadGroups(fake.sections, data.groupHomes));
@@ -416,7 +453,7 @@ test("moving a shared workspace heading files its visible roots together and pre
   assert.deepEqual(headings.map(row => row.kind === "workspace" ? row.members.map(t => t.id) : row.thread.id), [["first", "second"]]);
   assert.deepEqual(rows.map(t => t.sectionId), [id, id, null, null, null, otherGroup]);
   assert.equal(result.groupFor(rows[2] as never)?.id, id);
-  await call("moveWorkspace", { ...source, sourceGroupId: id, destinationGroupId: null });
+  await call("moveWorkspace", { ...source, from: id, toGroupId: null });
   const restored = await view();
   assert.deepEqual(restored.groups.find(g => g.id === "beta")?.roots.map(t => t.id), ["first", "second"]);
   assert.equal(restored.groupFor(rows[2] as never), undefined);

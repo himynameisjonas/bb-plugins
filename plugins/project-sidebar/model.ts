@@ -46,15 +46,15 @@ export function workingFamilies<T extends FamilyThread>(rows: readonly T[], work
   return working;
 }
 
-export type ThreadGroup = { id: string; projectId: string; name: string };
+// `projectId` is null when the group sits at the top level.
+export type ThreadGroup = { id: string; projectId: string | null; name: string };
 // `project` is the list that `position` belongs to: a thread group when the thread is in one, otherwise a project.
 export type Placement = { folder: string | null; project: string; parent: string | null; position: number };
 export type Placements = Record<string, Placement>;
 export type Drop = { kind: "project" | "group" | "before" | "after" | "inside"; id: string };
 
 export function threadGroups(sections: readonly { id: string; name: string }[], homes: Record<string, string>): ThreadGroup[] {
-  return sections.filter(section => homes[section.id])
-    .map(({ id, name }) => ({ id, name, projectId: homes[id] }))
+  return sections.map(({ id, name }) => ({ id, name, projectId: homes[id] ?? null }))
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
@@ -62,7 +62,8 @@ export function threadIndex<T extends Thread>(projects: readonly Project[], thre
   const live = threads.filter(t => !t.isArchived && !t.isHidden);
   const byId = new Map(live.map(t => [t.id, t]));
   const projectIds = new Set(projects.map(p => p.id));
-  const groupsById = new Map(threadGroups.filter(group => projectIds.has(group.projectId)).map(group => [group.id, group]));
+  const groups = threadGroups.map(group => group.projectId && !projectIds.has(group.projectId) ? { ...group, projectId: null } : group);
+  const groupsById = new Map(groups.map(group => [group.id, group]));
   const roots = new Map<string, T>();
   function rootOf(t: T): T {
     const path = new Set<string>();
@@ -80,17 +81,18 @@ export function threadIndex<T extends Thread>(projects: readonly Project[], thre
     return groupsById.get(rootOf(t).sectionId ?? "");
   }
   function folder(t: T): string {
-    const home = group(t)?.projectId;
-    if (home) return home;
+    const filed = group(t);
+    if (filed) return filed.projectId ?? filed.id;
     const root = rootOf(t);
     const saved = placements[root.id]?.folder;
     return saved && projectIds.has(saved) ? saved : root.projectId;
   }
+  const listOf = (t: T) => group(t)?.id ?? folder(t);
   function position(t: T, parent: string | null) {
     const saved = placements[t.id];
-    return saved?.parent === parent && (parent || saved.project === (group(t)?.id ?? folder(t))) ? saved.position : -t.createdAt;
+    return saved?.parent === parent && (parent || saved.project === listOf(t)) ? saved.position : -t.createdAt;
   }
-  return { live, byId, folder, position, group, rootOf };
+  return { live, byId, folder, position, group, groups, listOf, rootOf };
 }
 
 export function wouldCycle(id: string, parent: string | null, byId: ReadonlyMap<string, {parentThreadId: string | null}>) {
@@ -128,7 +130,9 @@ export function groupProjects<T extends Thread>(projects: readonly Project[], th
   pins: string[], snoozes: Record<string, number>, now: number, placements: Placements = {}, threadGroups: readonly ThreadGroup[] = []) {
   const index = threadIndex(projects, threads, placements, threadGroups);
   const foldersByProject = new Map<string, ThreadGroup[]>();
-  for (const folder of threadGroups) {
+  const containers = projects.map(({ id, name }) => ({ id, name, isGroup: false }));
+  for (const folder of index.groups) {
+    if (!folder.projectId) { containers.push({ id: folder.id, name: folder.name, isGroup: true }); continue; }
     const items = foldersByProject.get(folder.projectId) ?? [];
     items.push(folder);
     foldersByProject.set(folder.projectId, items);
@@ -147,7 +151,7 @@ export function groupProjects<T extends Thread>(projects: readonly Project[], th
     visible.set(project, rows);
   }
   const rank = new Map(pins.map((id, index) => [id, index]));
-  const groups = projects.filter(p => visible.has(p.id) || rank.has(p.id) || foldersByProject.has(p.id)).map(project => {
+  const groups = containers.filter(p => p.isGroup || visible.has(p.id) || rank.has(p.id) || foldersByProject.has(p.id)).map(project => {
     const rows = (visible.get(project.id) ?? []).sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
     const children = new Map<string, T[]>();
     const ids = new Set(rows.map(t => t.id));
@@ -174,9 +178,9 @@ export function groupProjects<T extends Thread>(projects: readonly Project[], th
     });
     return { ...project, rows, roots: unfiled, folderGroups, children, waiting: rows.filter(blocked), pinned: rank.has(project.id) };
   }).sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity)
-    || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    || Number(b.isGroup) - Number(a.isGroup) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   asleep.sort((a, b) => snoozes[a.id] - snoozes[b.id] || a.id.localeCompare(b.id));
-  return { groups, asleep, rootOf: index.rootOf, folder: index.folder, groupFor: index.group };
+  return { groups, asleep, rootOf: index.rootOf, folder: index.folder, groupFor: index.group, threadGroups: index.groups };
 }
 
 type Workspace = Pick<NonNullable<PluginSidebarThread["environment"]>, "id" | "name" | "branchName" | "path" | "isWorktree">;
